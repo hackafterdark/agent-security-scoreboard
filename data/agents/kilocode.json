@@ -1,0 +1,296 @@
+{
+  "_instructions": {
+    "allowedStatuses": ["present", "partial", "planned", "absent", "unknown"],
+    "statusWeights": {
+      "present": 1,
+      "partial": 0.5,
+      "planned": 0.25,
+      "absent": 0,
+      "unknown": 0
+    },
+    "notes": "Fill out the agent block and each criterion entry below. Use `unknown` for anything not verifiable from source or public documentation."
+  },
+  "agent": {
+    "id": "kilocode",
+    "name": "Kilo Code",
+    "shortName": "Kilo",
+    "url": "https://github.com/Kilo-Org/kilocode",
+    "stack": "TypeScript on Bun (Effect-TS monorepo, OpenCode derivative) with VS Code/JetBrains clients",
+    "posture": "Source-trust tagging with opt-in OS sandbox",
+    "summary": "Kilo Code layers source-trust onto the OpenCode permission model: config/skill/agent surfaces are tagged trusted or untrusted, untrusted project layers can only strengthen sandbox policy, and `.env` reads are permission-gated. Its strongest controls are OS-level and opt-in: a Seatbelt/bubblewrap+seccomp sandbox with default-deny profiles and a token-authenticated loopback egress proxy that fails closed on private/metadata IP resolution. Content-level defense is the weak axis — no tool-output or provider-request scanning, and secret scrubbing exists only in memory capture, cloud session export, and telemetry lanes.",
+    "lastReviewed": "2026-11-25",
+    "isClosedSource": false
+  },
+  "evaluations": [
+    {
+      "criterionId": "detection-engine",
+      "name": "Detection engine",
+      "category": "detection",
+      "weight": 2,
+      "description": "Runtime secret detection engine scanning text for vendor tokens, private keys, and high-entropy credentials.",
+      "status": "present",
+      "shortNote": "Two engines: memory redactor + export scrubber with secretlint.",
+      "detail": "packages/kilo-memory/src/capture/redact.ts:16-40 covers vendor tokens (sk-, gh[pousr]_, AIza, AKIA, JWT, PEM) plus entropy-shaped assignment detection (unquoted spaceless run with >=6 chars containing a digit/special, or >=16 letters). packages/opencode/src/kilocode/session-export/worker/scrub.ts:11-27 adds 12 vendor patterns (AWS, GCP, OpenAI, Anthropic, GitHub PAT, Stripe, Slack, JWT, SSH keys, DB URIs) plus secretlint (scrub.ts:41,64-72). No Shannon-entropy scoring; no git-history scanning."
+    },
+    {
+      "criterionId": "agent-callable-scan-tool",
+      "name": "Agent-callable secret-scan tool",
+      "category": "detection",
+      "weight": 1,
+      "description": "Exposes a dedicated secret scanner tool the model can invoke to audit user codebases or git history with redacted findings.",
+      "status": "absent",
+      "shortNote": "Scrubber runs in the export worker, not as a tool.",
+      "detail": "Agent-callable tools (packages/opencode/src/tool/registry.ts, packages/kilo-memory/src/tool.ts kilo_memory_recall/kilo_memory_save) contain no secret/audit tool; the scrub.ts engine runs only in the session-export worker, and .gitleaksignore is repo CI hygiene."
+    },
+    {
+      "criterionId": "tool-output-file-scan",
+      "name": "Tool-output & file-read scan",
+      "category": "detection",
+      "weight": 2,
+      "description": "Scans shell output, file views, grep hits, and MCP responses before returning content to the model context.",
+      "status": "absent",
+      "shortNote": "Mitigations are upstream (env, gating, sandbox).",
+      "detail": "No sanitizer pipeline exists on tool results, grep hits, or MCP responses; mitigation is upstream via env stripping (subprocess-env-control), .env read gating (sensitive-path-redaction), and the sandbox (os-kernel-sandboxing)."
+    },
+    {
+      "criterionId": "sensitive-path-redaction",
+      "name": "Sensitive-path whole-value redaction",
+      "category": "detection",
+      "weight": 1,
+      "description": "Recognizes credential-bearing paths (such as `.env` files and key stores) and redacts all values while preserving key structure.",
+      "status": "partial",
+      "shortNote": "Permission gating of .env readers; export-time path skipping.",
+      "detail": "packages/core/src/kilocode/shell-env-files.ts:58-117 envGuards() converts allow-listed shell readers (cat, grep, git show/log/diff, printenv) touching .env/.env.* into ask/deny; packages/opencode/src/kilocode/permission/read.ts:14-21 forces broad read allows on *.env to ask; default agent permission sets *.env: ask (packages/opencode/src/kilocode/agent/index.ts:183,356). scrub.ts:29-38 isHighRiskPath (.env, .netrc, .pem, .key, .aws/credentials, .ssh/id_) omits files at export time — gating/omission, not value redaction."
+    },
+    {
+      "criterionId": "json-key-drop",
+      "name": "JSON key-drop",
+      "category": "detection",
+      "weight": 1,
+      "description": "Inspects structured JSON tool responses and drops values under credential-shaped keys (`apiKey`, `sessionToken`, `privateKey`, etc.).",
+      "status": "partial",
+      "shortNote": "Memory-capture and eval-config paths only.",
+      "detail": "packages/kilo-memory/src/capture/redact.ts:105-111 recurses objects and replaces values under credential-shaped keys (key set at redact.ts:2-15) with \"[redacted]\"; packages/opencode/src/kilocode/auto-routing/eval-docker.ts:266-271 isSecretKey drops api[-_]?key|token|secret|password|authorization|cookie from printed config. No generic drop for structured tool/MCP responses."
+    },
+    {
+      "criterionId": "known-value-registry",
+      "name": "Known-value registry",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Maintains an in-memory registry of active session/provider secrets to guarantee exact-literal scrubbing across all surfaces.",
+      "status": "absent",
+      "shortNote": "Per-scrub exact substitution, no session-wide registry.",
+      "detail": "The export scrubber does exact-literal substitution of secretlint-discovered values (scrub.ts:76-84) but transiently, per-scrub — no session-wide registry of active provider secrets. The split/join redaction in packages/kilo-jetbrains/script/e2e-driver.ts:67 is a test harness."
+    },
+    {
+      "criterionId": "learned-secret-memory",
+      "name": "Learned-secret memory",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Remembers previously judged secrets via non-reversible digests so they stay scrubbed even in false-positive-suppressed code reads.",
+      "status": "absent",
+      "shortNote": "Memory capture refuses secrets instead of remembering them.",
+      "detail": "packages/kilo-memory/src/capture/operations.ts:136-141 filters out secret operations and records reason 'secret' with redacted text — the opposite of digest memory. Session-summary digests are unrelated."
+    },
+    {
+      "criterionId": "provider-wire-mask",
+      "name": "Provider-wire last-resort mask",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Scans the final outbound LLM API request body before transmission to catch anything that slipped upstream — including user-pasted secrets.",
+      "status": "absent",
+      "shortNote": "Only test cassettes redact.",
+      "detail": "Nothing scans the outbound LLM request body; packages/opencode/src/provider/transform.ts:193,224 handles OpenAI redacted_thinking protocol metadata (inbound feature), and redaction appears only in test cassettes (packages/opencode/test/session/llm-native-recorded.test.ts:237-241)."
+    },
+    {
+      "criterionId": "subprocess-env-control",
+      "name": "Subprocess env control",
+      "category": "runtime",
+      "weight": 2,
+      "description": "Restricts which parent environment variables are inherited by spawned shell commands and child tools.",
+      "status": "partial",
+      "shortNote": "Internal-credential denylist; strict only under sandbox.",
+      "detail": "packages/opencode/src/kilocode/process/env.ts:1-15 model() deletes KILO_SERVER_PASSWORD, KILO_SERVER_USERNAME, KILO_BROWSER_BROKER_TOKEN, KILO_CONFIG* from inherited env, used by the shell tool (packages/opencode/src/tool/shell.ts:547, 'model shells must not inherit backend credentials') and MCP stdio spawn (packages/opencode/src/mcp/index.ts:461). Under sandbox, packages/kilo-sandbox/src/backend.ts:54-61 additionally filters profile.environment.deny and launches with extendEnv: false (line 116). Default mode is denylist-only."
+    },
+    {
+      "criterionId": "injection-boundary-sanitizer",
+      "name": "Injection & content-boundary sanitizer",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Neutralizes forged system delimiters, ChatML tokens, zero-width characters, and homoglyphs in untrusted external and repo content.",
+      "status": "partial",
+      "shortNote": "Tamper-evident prompt escaping + memory fence wrapping.",
+      "detail": "packages/opencode/src/kilocode/skills/display.ts:14-27 displayCommand() escapes C0/C1 controls and zero-width/bidi/format chars (\\u200b-\\u200f, \\u2028-\\u202e, \\ufeff) so permission prompts are tamper-evident. packages/kilo-memory/src/tool.ts:132-134 wraps recall output in a fenced block labeled targeted_context_not_instruction with fence-stripping; packages/opencode/src/tool/recall.ts:96 marks historical snippets as data, not instructions. No ChatML defanging or homoglyph normalization pipeline."
+    },
+    {
+      "criterionId": "redos-guard",
+      "name": "ReDoS guard on user regex",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Prevents catastrophic regex backtracking (DoS or scanner disarm) from user-supplied or workspace-supplied detection rules.",
+      "status": "absent",
+      "shortNote": "Mitigated incidentally via ripgrep and timeouts.",
+      "detail": "No guard exists. Agent regexes go to ripgrep (linear-time Rust engine) and the shell tool enforces timeouts (packages/opencode/src/tool/shell.ts:667-698, CommandTimeout.clamp), but nothing bounds user-supplied regex complexity."
+    },
+    {
+      "criterionId": "reversible-tokenization",
+      "name": "Reversible tokenization",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Allows agents to reference or pass secrets via opaque handles without holding plaintext, preventing write-back corruption.",
+      "status": "absent",
+      "shortNote": "Redaction is destructive.",
+      "detail": "Redaction emits \"[redacted]\" (packages/kilo-memory/src/capture/redact.ts:101) and <<REDACTED:type>> markers (scrub.ts:58,83) with no handle-to-value mapping for later restoration."
+    },
+    {
+      "criterionId": "ignore-file-boundary",
+      "name": "Ignore-file as secret boundary",
+      "category": "egress",
+      "weight": 1,
+      "description": "Uses VCS ignore rules (`.gitignore`) as an automatic fence keeping untracked `.env` files out of both git history and agent context.",
+      "status": "partial",
+      "shortNote": "ripgrep honors gitignore; git history unbounded.",
+      "detail": "packages/core/src/ripgrep.ts:297-301 runs ripgrep gitignore-aware with --glob=!**/.git/**, and packages/core/src/v1/config/config.ts:334-336 whitelists glob_include_ignored. But bash git log/git show are not bounded by gitignore — only by envGuards .env rules — and read accepts any path gated by external-directory permission, not ignore rules."
+    },
+    {
+      "criterionId": "os-kernel-sandboxing",
+      "name": "OS / kernel sandboxing",
+      "category": "egress",
+      "weight": 2,
+      "description": "Isolates agent subprocesses using native OS/kernel sandboxing primitives (e.g., Landlock/bubblewrap on Linux, Seatbelt on macOS, AppContainers/Job Objects/WFP on Windows).",
+      "status": "partial",
+      "shortNote": "Seatbelt/bubblewrap+seccomp available but disabled by default.",
+      "detail": "packages/kilo-sandbox/src/backend.ts:39-50 selects macOS seatbelt (/usr/bin/sandbox-exec, seatbelt.ts:9) or Linux bubblewrap; seatbelt-base.ts:3 is (deny default) with allow/deny write rules (seatbelt.ts:52-57); bubblewrap.ts:181-184,241-244 uses --unshare-user --unshare-pid --unshare-net plus a vendored seccomp binary (bubblewrap.ts:37-44). Disabled by default: packages/opencode/src/kilocode/sandbox/config.ts:43 `enabled: config.sandbox?.enabled ?? false`. Windows unsupported."
+    },
+    {
+      "criterionId": "brokered-egress-isolation",
+      "name": "Brokered egress isolation",
+      "category": "egress",
+      "weight": 2,
+      "description": "Isolates outbound network calls through an allowlisted loopback proxy and credential broker that blocks private/metadata IPs and unauthorized hosts.",
+      "status": "present",
+      "shortNote": "Token-auth loopback proxy failing closed on private IPs.",
+      "detail": "packages/kilo-sandbox/src/proxy.ts:88-107 runs a loopback HTTP(S) proxy on 127.0.0.1:3128 with a per-session random token (randomBytes(24), line 95) and constant-time auth (timingSafeEqual, lines 49-58); non-allowlisted hosts get 403 (lines 110-112). packages/kilo-sandbox/src/destination.ts:54-76 isPublicAddress rejects loopback/RFC1918/link-local-metadata ranges via ipaddr.js and fails closed on DNS resolution to private IPs. Proxy vars are injected into subprocess env (packages/kilo-sandbox/src/network.ts:59-73) and the in-process client is decorated (lines 134-151)."
+    },
+    {
+      "criterionId": "tool-url-credential-guard",
+      "name": "Tool-URL credential egress guard",
+      "category": "egress",
+      "weight": 1,
+      "description": "Inspects outbound URL query parameters on model-chosen fetch/download/MCP requests and aborts before dialing if a secret or high-entropy token is detected.",
+      "status": "absent",
+      "shortNote": "Host-level SSRF guards only, no credential scanning.",
+      "detail": "packages/opencode/src/tool/webfetch.ts validates scheme and size but never inspects query params for secrets. The closest analogue is host-level: packages/opencode/src/kilocode/tool/browser-open.ts:61,79-88 rejects non-loopback brokers and non-public addresses."
+    },
+    {
+      "criterionId": "repo-tooling-trust-gate",
+      "name": "Repo-tooling trust gate",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Refuses to execute repository-defined MCP servers, configs, or scheduled tasks until the operator explicitly trusts the workspace.",
+      "status": "partial",
+      "shortNote": "Skill commands gated by trust; repo MCP servers still spawn.",
+      "detail": "VS Code gates setup scripts and browser preview on vscode.workspace.isTrusted (packages/kilo-vscode/src/agent-manager/setup-script-task.ts:105, script-terminal-runtime.ts:81, browser-broker.ts:1106); skill !cmd shell execution requires trusted === true (packages/opencode/src/session/prompt.ts:2394, packages/opencode/src/tool/skill.ts:49), with trust following the config source (packages/opencode/src/skill/index.ts:263, packages/opencode/src/config/config.ts:838). But repo-defined MCP servers in project config still load and spawn (only variable-bearing headers are dropped), and there is no CLI workspace-trust prompt."
+    },
+    {
+      "criterionId": "config-security-floor",
+      "name": "Config security floor",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Prevents checked-in repository or workspace configuration files from weakening security controls below the user/system baseline.",
+      "status": "present",
+      "shortNote": "Project config can only strengthen; MCP headers sanitized.",
+      "detail": "packages/opencode/src/kilocode/sandbox/config.ts:50-60 SandboxConfig.scope(): project-scoped sandbox config may only strengthen (enabled: true, network: deny); allowed_hosts/writable_paths cannot be added from untrusted project config. packages/opencode/src/kilocode/config/mcp-headers.ts:19-34 sanitizeProjectMcpHeaders drops project MCP entries whose headers reference {env:}/{file:} before substitution. packages/opencode/src/config/config.ts:79-81 merges untrusted project layers without the trusted-global scalar-promotion path; packages/opencode/src/kilocode/agent/index.ts:650-652 enforces bash deny after user config so user config cannot re-enable shell."
+    },
+    {
+      "criterionId": "git-config-write-guard",
+      "name": ".git/* & config write-guard",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Hard-blocks agent writes to `.git/hooks`, `.git/config`, and workspace/agent configuration files to prevent persistence or self-disarming.",
+      "status": "partial",
+      "shortNote": "Agent-config paths protected; .git writes unguarded.",
+      "detail": "packages/opencode/src/kilocode/permission/config-paths.ts:11,23 defines CONFIG_DIRS (.kilo/, .kilocode/) and CONFIG_ROOT_FILES (kilo.json, AGENTS.md, ...); permission/index.ts:273 marks these requests disableAlways so 'Allow always' is impossible for config edits; isRequest() (config-paths.ts:178-200) gates edit and bash-originated external_directory. No explicit .git/hooks or .git/config block exists (only search-side --glob=!**/.git/**); sandboxed writes are denied by default when the sandbox is enabled."
+    },
+    {
+      "criterionId": "strict-tls",
+      "name": "Strict TLS (no global bypass)",
+      "category": "egress",
+      "weight": 1,
+      "description": "Enforces TLS certificate verification on outbound provider and tool requests without exposing a global TLS-disable flag.",
+      "status": "present",
+      "shortNote": "No CLI bypass; VS Code mirrors the user's own opt-out.",
+      "detail": "No --insecure/TLS-bypass flag exists in the CLI. The only relaxation is packages/kilo-vscode/src/services/cli-backend/server-manager.ts:128-134, which sets NODE_TLS_REJECT_UNAUTHORIZED=0 only when the user has already set VS Code's http.proxyStrictSSL=false ('we don't flip it ourselves'), alongside NODE_USE_SYSTEM_CA=1."
+    },
+    {
+      "criterionId": "symlink-path-containment",
+      "name": "Symlink & path-traversal containment",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Resolves symlinks (`EvalSymlinks` / `O_NOFOLLOW`) and canonicalizes paths before file reads or edits so malicious repo symlinks or `../../` traversals cannot escape the workspace.",
+      "status": "present",
+      "shortNote": "realpathSync.native with ancestor-walk canonicalization.",
+      "detail": "packages/opencode/src/kilocode/permission/config-paths.ts:79-93 physical() canonicalizes via realpathSync.native walking up from missing components, defeating symlink-based evasion; packages/opencode/src/kilo-sessions/remote-sender.ts:119-129 resolveUnderLaunch rejects symlink escapes ('a symlinked ancestor with a missing final component would pass [a lexical check]'); packages/opencode/src/tool/read.ts:255-258 re-checks when the canonical target changes; packages/opencode/src/kilocode/indexing.ts:274 contains before scanning."
+    },
+    {
+      "criterionId": "os-enforced-network-isolation",
+      "name": "OS-enforced network / raw-socket isolation",
+      "category": "egress",
+      "weight": 2,
+      "description": "Confines child processes at the OS/kernel network-namespace or firewall layer so proxy-unaware binaries, raw sockets, and non-HTTP protocols cannot bypass the egress proxy.",
+      "status": "present",
+      "shortNote": "Seatbelt network deny + bwrap --unshare-net + seccomp.",
+      "detail": "packages/kilo-sandbox/src/seatbelt-network.ts:11-18 denies network-inbound/outbound in the Seatbelt profile; packages/kilo-sandbox/src/bubblewrap.ts:184,244 uses --unshare-net for a private network namespace; the seccomp filter is applied via kilo-sandbox-network-relay.ts:39 spawn. Note this only applies when the (default-off) sandbox is enabled."
+    },
+    {
+      "criterionId": "mcp-tool-poisoning-defense",
+      "name": "MCP tool-poisoning & rug-pull defense",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Pins MCP tool schemas after connection to detect mid-session description mutations ('rug-pulls') and isolates local stdio MCP servers inside the same sandbox and stripped env as shell tools.",
+      "status": "partial",
+      "shortNote": "Stripped env and OAuth binding checks; no schema pinning.",
+      "detail": "Stdio MCP servers spawn with the credential-stripped modelEnv (packages/opencode/src/mcp/index.ts:44,461); tool identity is namespaced (packages/opencode/src/kilocode/mcp/tool-id.ts) and OAuth client bindings are validated (packages/opencode/src/kilocode/mcp/oauth-issuer.ts). No tool-schema pinning, tool-list-change detection, or sandboxing of MCP stdio servers exists."
+    },
+    {
+      "criterionId": "at-rest-session-scrubbing",
+      "name": "At-rest session & log scrubbing",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Scrubs secrets from both tool results and assistant-authored tool inputs (bash commands, grep patterns, edit bodies) before persisting to local SQLite/JSONL session stores.",
+      "status": "partial",
+      "shortNote": "Cloud export scrubbed; local SQLite and logs raw.",
+      "detail": "packages/opencode/src/kilocode/session-export/worker/scrub.ts:115-155 Scrubber.scrubEvent walks the whole event tree with pattern + secretlint redaction and records high-risk-path omission with reason 'secret' (events.ts:65). Local persistence (SQLite session store) and logs are not scrubbed; packages/opencode/src/kilo-sessions/remote-sender.ts:111-116 logs only the error class."
+    },
+    {
+      "criterionId": "terminal-escape-sanitization",
+      "name": "Terminal-escape injection sanitization",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Strips dangerous terminal control sequences (OSC-52 clipboard writes, DCS/Sixel, 8-bit C1 controls) from tool output while preserving safe ANSI CSI color.",
+      "status": "partial",
+      "shortNote": "Permission-prompt escaping; strip-ansi for display frames.",
+      "detail": "packages/opencode/src/kilocode/skills/display.ts:6-27 escapes C0/C1 controls, zero-width/bidi/Default_Ignorable/Format characters so a command can't repaint the terminal ('the prompt shows each one as its literal escape'). No general OSC-52/DCS/Sixel stripping of streamed tool output; strip-ansi is used only for display frames (packages/opencode/src/cli/cmd/run/tool.ts:17,641)."
+    },
+    {
+      "criterionId": "local-daemon-api-hardening",
+      "name": "Local daemon / headless API hardening",
+      "category": "egress",
+      "weight": 1,
+      "description": "Hardens local HTTP/WebSocket/ACP server modes against DNS rebinding and CSRF by binding strictly to `127.0.0.1`, requiring per-session auth tokens, and validating `Origin`/`Host` headers.",
+      "status": "present",
+      "shortNote": "0.0.0.0 remapped to loopback, random per-daemon password.",
+      "detail": "packages/opencode/src/kilocode/daemon/daemon.ts:109-112 host() remaps 0.0.0.0 to 127.0.0.1; line 209 generates a random UUID password; lines 152-156 require Basic auth on every request; line 124 writes the state file 0o600; line 183 matches() refuses to reuse a daemon whose password is the literal 'kilo'. packages/server/src/auth.ts:44-50 authorized() checks username+password; packages/server/src/cors.ts:12-36 allowlists origins (localhost/127.0.0.1, Tauri, *.opencode.ai, Kilo origins) with Host matching (sameHost)."
+    },
+    {
+      "criterionId": "telemetry-diagnostic-egress",
+      "name": "Telemetry & crash-report egress hygiene",
+      "category": "egress",
+      "weight": 1,
+      "description": "Prevents background exfiltration of prompts, workspace paths, or secrets via analytics, OTLP traces, or crash reporters: zero default-on uploads (fail-closed opt-in) or scrubbed payloads that strictly honor kill-switches.",
+      "status": "present",
+      "shortNote": "Host opt-out wins; hashed identity; scrubbed uploads.",
+      "detail": "packages/kilo-telemetry/src/telemetry.ts:119-153 gates init by level and enforces that 'the editor can lift its own startup restriction, but not a config or environment opt-out' (client.ts:54-55 optIn/optOut). Identity is hashed (packages/kilo-telemetry/src/identity.ts); session upload payloads pass through the Scrubber; packages/opencode/src/kilo-sessions/remote-sender.ts:111-116 keeps error messages out of telemetry."
+    }
+  ]
+}

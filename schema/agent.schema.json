@@ -1,0 +1,56 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/hackafterdark/agent-security-scoreboard/schema/agent.schema.json",
+  "title": "Agent security evaluation",
+  "description": "Per-agent evaluation file (data/agents/<agent-id>.json) compiled by scripts/build.mjs into dist/agentSecurityScoreboard.json.",
+  "type": "object",
+  "required": ["agent", "evaluations"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "_instructions": { "type": "object" },
+    "agent": {
+      "type": "object",
+      "required": ["id", "name", "shortName", "url", "stack", "posture", "summary", "lastReviewed"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "description": "Lowercase kebab-case id; must match the file name (data/agents/<id>.json) and be listed in base.json agentOrder."
+        },
+        "name": { "type": "string", "minLength": 1 },
+        "shortName": { "type": "string", "minLength": 1 },
+        "url": { "type": "string", "format": "uri", "description": "Homepage or source repository of the agent." },
+        "stack": { "type": "string", "minLength": 1 },
+        "posture": { "type": "string", "minLength": 1 },
+        "summary": { "type": "string", "minLength": 1 },
+        "lastReviewed": { "type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "isReference": { "type": "boolean", "description": "True only for the reference architecture (Phosphor)." },
+        "isClosedSource": { "type": "boolean", "description": "True when the agent binary is closed source and cannot be independently audited." }
+      },
+      "additionalProperties": false
+    },
+    "evaluations": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/evaluation" }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "evaluation": {
+      "type": "object",
+      "required": ["criterionId", "name", "category", "weight", "description", "status", "shortNote", "detail"],
+      "properties": {
+        "criterionId": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "description": "Copied from the criterion definition in data/base.json; CI rejects drift." },
+        "category": { "type": "string", "enum": ["detection", "runtime", "egress", "repo-trust"] },
+        "weight": { "type": "integer", "enum": [1, 2], "description": "Copied from the criterion definition in data/base.json; CI rejects drift." },
+        "description": { "type": "string", "description": "Copied from the criterion definition in data/base.json; CI rejects drift." },
+        "status": { "type": "string", "enum": ["present", "partial", "planned", "absent", "unknown"] },
+        "shortNote": { "type": "string" },
+        "detail": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

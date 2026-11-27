@@ -1,0 +1,296 @@
+{
+  "_instructions": {
+    "allowedStatuses": ["present", "partial", "planned", "absent", "unknown"],
+    "statusWeights": {
+      "present": 1,
+      "partial": 0.5,
+      "planned": 0.25,
+      "absent": 0,
+      "unknown": 0
+    },
+    "notes": "Fill out the agent block and each criterion entry below. Use `unknown` for anything not verifiable from source or public documentation."
+  },
+  "agent": {
+    "id": "openhands",
+    "name": "OpenHands (Agent Canvas + software-agent-sdk)",
+    "shortName": "OpenHands",
+    "url": "https://github.com/OpenHands/OpenHands",
+    "stack": "TypeScript/React 19 UI + Electron shell (Agent Canvas) driving the Python 3.13 software-agent-sdk runtime (openhands-sdk/tools/workspace/agent-server, FastAPI, litellm, Fernet)",
+    "posture": "Masked execution over loopback, un-sandboxed",
+    "summary": "OpenHands runs as a two-repo product: Agent Canvas (UI/Electron/launcher) spawns and drives the openhands-agent-server runtime over loopback HTTP/WS. The runtime supplies a SecretRegistry chokepoint masking every tool observation and MCP text, per-command terminal env sanitization, default TLS verification, and consent-gated telemetry with a never-read-exception sanitizer; Canvas hardens its own layer with loopback-default binds, session-key auth, and O_NOFOLLOW secret reads. The combined product lacks kernel sandboxing (gVisor/NetworkPolicy egress commented out), egress brokering, a workspace trust gate, and a .git write fence.",
+    "lastReviewed": "2026-11-25",
+    "isClosedSource": false
+  },
+  "evaluations": [
+    {
+      "criterionId": "detection-engine",
+      "name": "Detection engine",
+      "category": "detection",
+      "weight": 2,
+      "description": "Runtime secret detection engine scanning text for vendor tokens, private keys, and high-entropy credentials.",
+      "status": "partial",
+      "shortNote": "Literal/vendor regexes on both layers; no entropy or PEM scanning.",
+      "detail": "Runtime: openhands-sdk/openhands/sdk/utils/redact.py — SECRET_KEY_PATTERNS (:27), _API_KEY_LITERAL_RE (:337) with redact_api_key_literals (:363), redact_url_credentials (:141), redact_text_secrets (:291). Canvas: src/utils/redact-mcp-secrets.ts:18-28 vendor regexes (ghp_/github_pat_/xox/lin_api_/JWT). Negative greps on both: gitleaks/detect-secrets/bandit and BEGIN RSA/AKIA/PRIVATE KEY returned zero source hits — no entropy scoring, no private-key parsing."
+    },
+    {
+      "criterionId": "agent-callable-scan-tool",
+      "name": "Agent-callable secret-scan tool",
+      "category": "detection",
+      "weight": 1,
+      "description": "Exposes a dedicated secret scanner tool the model can invoke to audit user codebases or git history with redacted findings.",
+      "status": "absent",
+      "shortNote": "No scanner tool in the runtime's tool registry or Canvas.",
+      "detail": "No tool class under openhands-tools/openhands/tools/ performs secret scanning (runtime), and Canvas contains no agent tools at all; negative greps for gitleaks/detect-secrets/bandit secret-scan constructs returned zero source hits in both checkouts."
+    },
+    {
+      "criterionId": "tool-output-file-scan",
+      "name": "Tool-output & file-read scan",
+      "category": "detection",
+      "weight": 2,
+      "description": "Scans shell output, file views, grep hits, and MCP responses before returning content to the model context.",
+      "status": "present",
+      "shortNote": "Runtime chokepoint masks every tool observation before the model sees it.",
+      "detail": "Runtime: openhands-sdk/openhands/sdk/tool/tool.py:662-667 — ToolDefinition.__call__ ends with registry.mask_secrets_in_model(observation); comment: 'Every tool's output funnels through here, so masking once keeps a new tool covered by default'. Terminal output via openhands-tools/openhands/tools/terminal/impl.py:370-422 _mask_observation; MCP text via openhands-sdk/openhands/sdk/mcp/tool.py:236. Mechanism is registry-value replacement (<secret-hidden>, secret_registry.py:330), not generic content scanning. Canvas adds display-side scrubbing (src/api/mcp-service/mcp-service.api.ts:76-91, src/utils/redact-custom-secrets.ts:4)."
+    },
+    {
+      "criterionId": "sensitive-path-redaction",
+      "name": "Sensitive-path whole-value redaction",
+      "category": "detection",
+      "weight": 1,
+      "description": "Recognizes credential-bearing paths (such as `.env` files and key stores) and redacts all values while preserving key structure.",
+      "status": "absent",
+      "shortNote": "No path-classification logic in either layer.",
+      "detail": "Runtime: no .env/keystore recognizer in redact.py, secret_registry.py, or the file tools; file_editor/editor.py:657-708 validate_path checks absolute-path form only. Canvas: .env appears only as a syntax-highlight mapping (src/utils/file-language.ts:135). Negative greps on both returned no path-aware redaction branches."
+    },
+    {
+      "criterionId": "json-key-drop",
+      "name": "JSON key-drop",
+      "category": "detection",
+      "weight": 1,
+      "description": "Inspects structured JSON tool responses and drops values under credential-shaped keys (`apiKey`, `sessionToken`, `privateKey`, etc.).",
+      "status": "partial",
+      "shortNote": "Key-drop walkers exist on both layers; scoped to logs/probe display.",
+      "detail": "Runtime: redact.py:91 sanitize_dict + :59 is_secret_key drop credential-shaped keys, applied in llm/utils/telemetry.py:643-645 — logs and error bodies, not model-bound tool responses. Canvas: src/utils/redact-mcp-secrets.ts:11 SECRETLIKE_PARAM_NAME (:57-59) and auth-leaf strategies (:65-89) for configured server auth; server-side '**********' exposure modes (src/api/settings-service/settings-service.api.ts:148)."
+    },
+    {
+      "criterionId": "known-value-registry",
+      "name": "Known-value registry",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Maintains an in-memory registry of active session/provider secrets to guarantee exact-literal scrubbing across all surfaces.",
+      "status": "present",
+      "shortNote": "Runtime SecretRegistry scrubs exact literals across outputs/streams/events.",
+      "detail": "Runtime: openhands-sdk/openhands/sdk/conversation/secret_registry.py — SecretRegistry (:163) holds exact values via secret_sources/_exported_values (:181-182); track_exported_values (:186), mask_secrets_in_output (:304, <secret-hidden> at :330), compile_stream_mask (:334) with StreamOutputMask (:117), mask_secrets_in_model (:353). Canvas has only per-MCP-server value sets (src/utils/redact-mcp-secrets.ts:95-102) — the runtime registry is the real one."
+    },
+    {
+      "criterionId": "learned-secret-memory",
+      "name": "Learned-secret memory",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Remembers previously judged secrets via non-reversible digests so they stay scrubbed even in false-positive-suppressed code reads.",
+      "status": "partial",
+      "shortNote": "Digest-tracked ACP file credentials only; no general memory.",
+      "detail": "Runtime: openhands-sdk/openhands/sdk/agent/acp_file_credentials.py — sha256 _digest (:553), _tracked_digests (:130), _track (:461) with mask_name = f'{secret_name}.{digest}'; digest-tracked credentials stay masked. Canvas: no digest-based memory (only mars credential fingerprinting for storage, scripts/mars-credentials.mjs:75)."
+    },
+    {
+      "criterionId": "provider-wire-mask",
+      "name": "Provider-wire last-resort mask",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Scans the final outbound LLM API request body before transmission to catch anything that slipped upstream — including user-pasted secrets.",
+      "status": "partial",
+      "shortNote": "Event-level masking pre-LLM; no request-body interceptor.",
+      "detail": "Runtime: masking happens at event level (agent/response_dispatch.py:340,359-389 _mask_secrets on MessageEvents; agent/agent.py:1310,1327 on audit events), so masked observations rarely reach the wire — but openhands-sdk/openhands/sdk/llm/ has no outbound request-body interceptor; its only redaction is log-side (llm/utils/telemetry.py:629-652 _redact_request_credentials, copies kwargs to keep credentials out of completion logs, never mutates the live request). Canvas never touches the LLM wire."
+    },
+    {
+      "criterionId": "subprocess-env-control",
+      "name": "Subprocess env control",
+      "category": "runtime",
+      "weight": 2,
+      "description": "Restricts which parent environment variables are inherited by spawned shell commands and child tools.",
+      "status": "present",
+      "shortNote": "Runtime sanitized_env strips known credential vars per terminal command.",
+      "detail": "Runtime: openhands-sdk/openhands/sdk/utils/command.py — _SENSITIVE_ENV_VARS (:17-26: SESSION_API_KEY, OH_SECRET_KEY, LMNR_PROJECT_API_KEY, OTEL headers) plus _SENSITIVE_ENV_PREFIXES OH_SESSION_API_KEYS_ (:31); sanitized_env (:35) applied by openhands-tools/openhands/tools/terminal/env.py:39-45 build_terminal_env for every terminal command. Scope is a known-variable denylist, not a full allowlist. Canvas launcher itself inherits full process.env (scripts/dev-with-automation.mjs:735) but does not spawn agent shells."
+    },
+    {
+      "criterionId": "injection-boundary-sanitizer",
+      "name": "Injection & content-boundary sanitizer",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Neutralizes forged system delimiters, ChatML tokens, zero-width characters, and homoglyphs in untrusted external and repo content.",
+      "status": "partial",
+      "shortNote": "NFKC + invisible-char normalization at the analyzer boundary only.",
+      "detail": "Runtime: openhands-sdk/openhands/sdk/security/defense_in_depth/utils.py — _normalize (:346) strips null bytes and ~200+ invisible characters (zero-width, bidi, C0/C1, DEL) with NFKC homoglyph collapse (:371); PatternSecurityAnalyzer (pattern.py:144) consumes it; toolshield_llm_analyzer.py HTML-escapes untrusted fields. Not applied to arbitrary repo content entering via file reads; no ChatML/control-token defanging. Canvas: XSS sanitizers only (rehype-sanitize, markdown-renderer.tsx:6,25)."
+    },
+    {
+      "criterionId": "redos-guard",
+      "name": "ReDoS guard on user regex",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Prevents catastrophic regex backtracking (DoS or scanner disarm) from user-supplied or workspace-supplied detection rules.",
+      "status": "partial",
+      "shortNote": "Design rule + input caps in runtime analyzer; stdlib re, no engine guard.",
+      "detail": "Runtime: openhands-sdk/openhands/sdk/security/defense_in_depth/pattern.py:67-68 documents the ReDoS-safe authoring rule ('No unbounded .* or .+ around alternations… Risky spans are bounded ({0,N})'); utils.py:41 _EXTRACT_HARD_CAP = 30_000 with bounded segment handling; cap test pins the ToolShield analyzer. Stdlib re throughout — no RE2, no timeout. Canvas: negative grep for ReDoS constructs returned zero hits."
+    },
+    {
+      "criterionId": "reversible-tokenization",
+      "name": "Reversible tokenization",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Allows agents to reference or pass secrets via opaque handles without holding plaintext, preventing write-back corruption.",
+      "status": "partial",
+      "shortNote": "<CUSTOM_SECRETS> name-based export + ********** placeholders; plaintext in subprocess env.",
+      "detail": "Runtime: openhands-sdk/openhands/sdk/context/prompts/sections/dynamic.py:153-169 renders <CUSTOM_SECRETS> with secrets referenced by name; secret_registry.get_secrets_as_env_vars (:219) exports registry values into the terminal environment (terminal/impl.py:370-422 _maybe_export_secrets) with output masked on return — reference-by-name works, but plaintext sits in the subprocess environment. Canvas: src/api/mcp-service/mcp-redacted-credentials.ts:77-84 round-trips '**********' placeholders via the encrypted server-side store (browser never sees plaintext)."
+    },
+    {
+      "criterionId": "ignore-file-boundary",
+      "name": "Ignore-file as secret boundary",
+      "category": "egress",
+      "weight": 1,
+      "description": "Uses VCS ignore rules (`.gitignore`) as an automatic fence keeping untracked `.env` files out of both git history and agent context.",
+      "status": "partial",
+      "shortNote": "Runtime skill discovery gitignore-fenced; file reads bypass.",
+      "detail": "Runtime: openhands-sdk/openhands/sdk/skills/utils.py:405-430 uses git ls-files -z --cached --others --exclude-standard for discovery (filesystem-walk fallback :433). Fence covers discovery only — cat .env still reaches the model (registry-value masking applies). Canvas: no fence logic at all (negative greps)."
+    },
+    {
+      "criterionId": "os-kernel-sandboxing",
+      "name": "OS / kernel sandboxing",
+      "category": "egress",
+      "weight": 2,
+      "description": "Isolates agent subprocesses using native OS/kernel sandboxing primitives (e.g., Landlock/bubblewrap on Linux, Seatbelt on macOS, AppContainers/Job Objects/WFP on Windows).",
+      "status": "absent",
+      "shortNote": "Container/pod-level isolation only; gVisor commented out; no native primitives.",
+      "detail": "Runtime negative greps for landlock/seccomp/seatbelt/bubblewrap/bwrap/unshare/iptables returned only a k8s network-namespace mention (openhands-workspace/.../agent_sandbox/workspace.py:213-214) and a Dockerfile comment (agent_server/docker/Dockerfile:202). Isolation is container/K8s-pod level; gVisor runtimeClassName is commented out in deploy/sandboxtemplate.yaml (:20 example, :46 canonical). Canvas negative greps: zero hits."
+    },
+    {
+      "criterionId": "brokered-egress-isolation",
+      "name": "Brokered egress isolation",
+      "category": "egress",
+      "weight": 2,
+      "description": "Isolates outbound network calls through an allowlisted loopback proxy and credential broker that blocks private/metadata IPs and unauthorized hosts.",
+      "status": "absent",
+      "shortNote": "No proxy broker in either layer; NetworkPolicy egress rules commented out.",
+      "detail": "Runtime: no proxy or credential broker anywhere; agent-server has an inbound proxy-header option (__main__.py:297-349, gated by _trust_forwarded_headers :60-70) but nothing brokers subprocess egress. deploy/sandboxtemplate.yaml relies on the controller-managed default NetworkPolicy (blocks private ranges) while the example extra-egress-rule block is commented out (:14-32). Canvas: httpxy dev proxy and SSH tunnel only."
+    },
+    {
+      "criterionId": "tool-url-credential-guard",
+      "name": "Tool-URL credential egress guard",
+      "category": "egress",
+      "weight": 1,
+      "description": "Inspects outbound URL query parameters on model-chosen fetch/download/MCP requests and aborts before dialing if a secret or high-entropy token is detected.",
+      "status": "partial",
+      "shortNote": "Runtime SSRF IP blocklist on image fetch; URL redaction is log-side.",
+      "detail": "Runtime: redact_url_params (redact.py:208) and redact_url_credentials (:141) redact URLs for logs; SSRF IP blocklist exists on image fetch. No pre-dial abort on secret-bearing query params for model-chosen fetches; negative grep verify=False → tests only. Canvas: src/utils/redact-mcp-secrets.ts:49-63 parses configured MCP URLs to harvest secrets for display redaction — inbound hygiene, not egress guard."
+    },
+    {
+      "criterionId": "repo-tooling-trust-gate",
+      "name": "Repo-tooling trust gate",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Refuses to execute repository-defined MCP servers, configs, or scheduled tasks until the operator explicitly trusts the workspace.",
+      "status": "absent",
+      "shortNote": "Repo skills/plugins execute ungated; strict_fetch is supply-chain hygiene.",
+      "detail": "Runtime: negative greps for workspace-trust prompts around repo-defined tooling found nothing — project skills/plugins execute without a trust prompt. plugin/strict_fetch.py rejects local/file:// plugin sources unless allow_local=True (:140-159) and pins full-SHA refs (:162-170, _FULL_SHA_RE gate) — supply-chain hygiene, not a trust gate. Canvas: marketplace-initiated installs, no workspace-trust concept; Canvas extensions have an approvals dir (canvas_extensions/backend.py:168) but the SDK repo-tooling path does not."
+    },
+    {
+      "criterionId": "config-security-floor",
+      "name": "Config security floor",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Prevents checked-in repository or workspace configuration files from weakening security controls below the user/system baseline.",
+      "status": "absent",
+      "shortNote": "No config-validation floor logic in either layer.",
+      "detail": "Runtime: negative inspection of openhands-sdk/openhands/sdk/config/ and workspace settings loaders found no mechanism preventing checked-in workspace config from weakening security baselines. Canvas: settings handling is CRUD pass-through (src/api/settings-service/settings-service.api.ts)."
+    },
+    {
+      "criterionId": "git-config-write-guard",
+      "name": ".git/* & config write-guard",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Hard-blocks agent writes to `.git/hooks`, `.git/config`, and workspace/agent configuration files to prevent persistence or self-disarming.",
+      "status": "absent",
+      "shortNote": "Archive-side exclusions only; no write fence in either layer.",
+      "detail": "Runtime: openhands-agent-server/openhands/agent_server/file_router.py:282-312 _SENSITIVE_GIT_INTERNALS (:291-293) excludes .git/config, credentials, FETCH_HEAD, and reflogs from archives — leak-side only. file_editor/editor.py:657-708 validate_path has no .git/hooks or .git/config write block. Canvas: negative greps returned only e2e test fixtures."
+    },
+    {
+      "criterionId": "strict-tls",
+      "name": "Strict TLS (no global bypass)",
+      "category": "egress",
+      "weight": 1,
+      "description": "Enforces TLS certificate verification on outbound provider and tool requests without exposing a global TLS-disable flag.",
+      "status": "present",
+      "shortNote": "Runtime default verification everywhere; insecure flags default off.",
+      "detail": "Runtime: canvas_extensions/backend.py:152,170 defaults allow_insecure_artifact_urls=False; negative grep for verify=False returned test files only; litellm/requests default certificate verification is unmodified throughout. Canvas: negative greps for rejectUnauthorized/NODE_TLS returned zero files — default-secure with no bypass flag."
+    },
+    {
+      "criterionId": "symlink-path-containment",
+      "name": "Symlink & path-traversal containment",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Resolves symlinks (`EvalSymlinks` / `O_NOFOLLOW`) and canonicalizes paths before file reads or edits so malicious repo symlinks or `../../` traversals cannot escape the workspace.",
+      "status": "partial",
+      "shortNote": "Launcher O_NOFOLLOW reads + resolves_within helper; file editor does not contain.",
+      "detail": "Runtime: openhands-sdk/openhands/sdk/utils/path.py:62 resolves_within (symlink-aware containment) is used by plugin/skill loading — but file_editor/editor.py:657-708 validate_path checks absolute-path form (:666) only, and io/local.py:48-61 get_full_path uses os.path.abspath + os.path.commonpath (:54-58) with no realpath, so symlink escapes pass commonpath checks. Canvas: scripts/dev-with-automation.mjs:1023-1062 readPinnedKvSecret does lstat symlink refusal (:1031-1032) then O_RDONLY|O_NOFOLLOW|O_NONBLOCK open (:1039-1046) with fstat recheck and 0o600 tightening — launcher-side only."
+    },
+    {
+      "criterionId": "os-enforced-network-isolation",
+      "name": "OS-enforced network / raw-socket isolation",
+      "category": "egress",
+      "weight": 2,
+      "description": "Confines child processes at the OS/kernel network-namespace or firewall layer so proxy-unaware binaries, raw sockets, and non-HTTP protocols cannot bypass the egress proxy.",
+      "status": "absent",
+      "shortNote": "No netns/firewall enforcement; K8s default NetworkPolicy only, deployment-controlled.",
+      "detail": "Runtime: same negative greps as kernel sandboxing — no unshare/netns/iptables code. sandboxtemplate.yaml's controller-managed default NetworkPolicy blocks private ranges, but the template's own egress-rule block is commented out (:14-32) and local/terminal execution has no network confinement. Canvas: agent-server is merely launched with --host 127.0.0.1 (scripts/dev-with-automation.mjs:1201-1202) — a server bind, not subprocess confinement."
+    },
+    {
+      "criterionId": "mcp-tool-poisoning-defense",
+      "name": "MCP tool-poisoning & rug-pull defense",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Pins MCP tool schemas after connection to detect mid-session description mutations ('rug-pulls') and isolates local stdio MCP servers inside the same sandbox and stripped env as shell tools.",
+      "status": "partial",
+      "shortNote": "tools/list_changed reconciliation + output masking; no pinning, no isolation.",
+      "detail": "Runtime: openhands-sdk/openhands/sdk/mcp/utils.py:277 _refresh_tools reconciles tools/list_changed (:344-377) with debug/failure logging (:371, :390) — updated/removed tools are surfaced, not blocked. No schema pinning anywhere in mcp/; stdio servers run without sandbox or stripped env. MCP text output is masked (mcp/tool.py:236). Canvas: negative greps for schema-pin constructs returned nothing; Electron injects node/npx into PATH (electron/main.mjs:156-252) so npx MCP servers can spawn."
+    },
+    {
+      "criterionId": "at-rest-session-scrubbing",
+      "name": "At-rest session & log scrubbing",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Scrubs secrets from both tool results and assistant-authored tool inputs (bash commands, grep patterns, edit bodies) before persisting to local SQLite/JSONL session stores.",
+      "status": "partial",
+      "shortNote": "ACP/tool-call masking + Fernet SecretField modes + export redaction; plaintext mode exists.",
+      "detail": "Runtime: ACP ingestion masks tool-call entries so 'the accumulator itself never holds plaintext secrets' (agent/acp_agent.py:1549-1562 for title/raw_input/raw_output/content); events masked in response_dispatch.py:340 and agent.py:1310,1327. Export boundary: agent_server/_secret_redaction.py redact_secrets_in_obj (:41)/redacted_json_bytes (:78) catches plaintext and Fernet ciphertext. At-rest: utils/pydantic_secrets.py SecretField (:214), REDACTED_SECRET_VALUE (:39), redact/encrypted/plaintext modes (:44, :114-135); utils/cipher.py Fernet/MultiFernet (:21) with key rotation (:116-126). Gaps: standard SDK ActionEvent tool_call arguments are not masked before persistence (grep mask.*tool_call → acp_agent.py only), and plaintext mode exists. Canvas: exports the redacted display projection only (src/utils/transcript-export/index.test.ts:474)."
+    },
+    {
+      "criterionId": "terminal-escape-sanitization",
+      "name": "Terminal-escape injection sanitization",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Strips dangerous terminal control sequences (OSC-52 clipboard writes, DCS/Sixel, 8-bit C1 controls) from tool output while preserving safe ANSI CSI color.",
+      "status": "partial",
+      "shortNote": "TerminalQueryFilter strips query responses preserving color; no OSC-52/DCS/Sixel.",
+      "detail": "Runtime: openhands-tools/openhands/tools/terminal/utils/escape_filter.py TerminalQueryFilter (:101) strips DSR (:30), OSC queries (:45), DA2 (:59), DECRQSS (:63) 'preserving legitimate formatting sequences (colors, cursor movement, etc.)' (:129-130). OSC-52 clipboard, Sixel/DCS, and C1 controls are not stripped (negative grep OSC.?52|sixel|C1 control → security normalization code/tests only). Canvas: electron/main.mjs:498/:505-507 strips ANSI CSI wholesale from boot logs; xterm view writes raw output."
+    },
+    {
+      "criterionId": "local-daemon-api-hardening",
+      "name": "Local daemon / headless API hardening",
+      "category": "egress",
+      "weight": 1,
+      "description": "Hardens local HTTP/WebSocket/ACP server modes against DNS rebinding and CSRF by binding strictly to `127.0.0.1`, requiring per-session auth tokens, and validating `Origin`/`Host` headers.",
+      "status": "present",
+      "shortNote": "Runtime agent-server loopback+session keys; Canvas loopback binds with e2e tests.",
+      "detail": "Runtime: openhands-agent-server/openhands/agent_server/__main__.py:297-316 defaults to loopback unless session_api_keys are set (:307) and warns on wildcard host when unauthenticated (:308-316); proxy_headers gated by _trust_forwarded_headers() (:348, config :60-70); middleware.py:34 LocalhostCORSMiddleware with CORSDispatcher (:63); session_api_keys enforced in sockets.py, openai/router.py, settings_router.py (header/WebSocket-frame/query auth). Canvas: static-server.mjs:257 + bin/agent-canvas.mjs:78 loopback default, --session-api-key/--auth-required mutual exclusion (static-server.mjs:210-218), --allow-lan-session-key opt-in (bin/agent-canvas.mjs:84), OH_ALLOWED_HOSTS (:94-95), cross-origin refusal with timingSafeEqual (scripts/mars-web-bridge.mjs:230, :519-523), pinned by tests/e2e/bind-policy/loopback-bind.spec.ts."
+    },
+    {
+      "criterionId": "telemetry-diagnostic-egress",
+      "name": "Telemetry & crash-report egress hygiene",
+      "category": "egress",
+      "weight": 1,
+      "description": "Prevents background exfiltration of prompts, workspace paths, or secrets via analytics, OTLP traces, or crash reporters: zero default-on uploads (fail-closed opt-in) or scrubbed payloads that strictly honor kill-switches.",
+      "status": "present",
+      "shortNote": "Runtime UNSET-is-not-consent + never-read sanitizer; Canvas consent-gated PostHog.",
+      "detail": "Runtime: agent_server/telemetry/policy.py — consent default UNSET = not consent (:44-48) with DO_NOT_TRACK kill switch (:69, :99-101, :174); telemetry/sanitizer.py — 'The exception message is never read' (:6), 'The traceback is never formatted' (:10), magnitudes bucketed (:97-139), identifiers pseudonymized with blake2s (:158, :168, :318, :343); SDK-side LLM telemetry runs redact_text_secrets/sanitize_dict on error payloads (llm/utils/telemetry.py:377-379, :473). Canvas: src/services/telemetry.ts consent gate (:55, :838), DNT (:761/:772), opt_out_capturing (:235), server-side compile-out (scripts/static-server.mjs:536). Consent is Canvas-owned (misc_settings.telemetry.consent)."
+    }
+  ]
+}

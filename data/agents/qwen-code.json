@@ -1,0 +1,296 @@
+{
+  "_instructions": {
+    "allowedStatuses": ["present", "partial", "planned", "absent", "unknown"],
+    "statusWeights": {
+      "present": 1,
+      "partial": 0.5,
+      "planned": 0.25,
+      "absent": 0,
+      "unknown": 0
+    },
+    "notes": "Fill out the agent block and each criterion entry below. Use `unknown` for anything not verifiable from source or public documentation."
+  },
+  "agent": {
+    "id": "qwen-code",
+    "name": "Qwen Code",
+    "shortName": "Qwen",
+    "url": "https://github.com/QwenLM/qwen-code",
+    "stack": "TypeScript/Node monorepo (pnpm, Gemini CLI derivative) with second-gen harness workspace",
+    "posture": "Dense permission gates, blind to secret values",
+    "summary": "Qwen Code's posture is boundary- and permission-centric: folder trust gates all repo-defined execution surfaces, workspace-scope settings cannot weaken operator controls, and the daemon requires tokens with Host/Origin validation. Injection defenses are strong (envelope defanging, zero-width normalization, ReDoS-aware linear parsers) and OS sandboxing exists on Linux/macOS. It is essentially blind to secret values: no entropy engine, no known-value registry, no reversible tokenization, no provider-wire mask, and no at-rest scrubbing; its only runtime secret engine is an 18-rule gitleaks-derived scanner gated to team-memory writes.",
+    "lastReviewed": "2026-11-25",
+    "isClosedSource": false
+  },
+  "evaluations": [
+    {
+      "criterionId": "detection-engine",
+      "name": "Detection engine",
+      "category": "detection",
+      "weight": 2,
+      "description": "Runtime secret detection engine scanning text for vendor tokens, private keys, and high-entropy credentials.",
+      "status": "partial",
+      "shortNote": "18 gitleaks-derived rules, gated to team-memory writes.",
+      "detail": "packages/core/src/memory/secret-scanner.ts holds 18 curated rules (AWS at :41, PEM private keys at :120) with quantifiers upper-bounded {20,512} for ReDoS safety (:72-75). It is regex-prefix only — no Shannon-entropy detection anywhere — and fires only at team-memory write boundaries (memory/team-memory-secret-guard.ts:25, channel-memory.ts:93, cli/src/serve/hosted-memory-session.ts:9), not on a general read/scan path."
+    },
+    {
+      "criterionId": "agent-callable-scan-tool",
+      "name": "Agent-callable secret-scan tool",
+      "category": "detection",
+      "weight": 1,
+      "description": "Exposes a dedicated secret scanner tool the model can invoke to audit user codebases or git history with redacted findings.",
+      "status": "absent",
+      "shortNote": "Scanner is internal to the memory guard.",
+      "detail": "No model-callable audit tool exists; the scanner is used by the team-memory write guard (packages/core/src/memory/team-memory-secret-guard.ts:52-68 returns a block message containing rule labels only, never the secret value). report-findings.ts and verify-pr-credential-scan.mjs are code-review/CI hygiene, not agent tools."
+    },
+    {
+      "criterionId": "tool-output-file-scan",
+      "name": "Tool-output & file-read scan",
+      "category": "detection",
+      "weight": 2,
+      "description": "Scans shell output, file views, grep hits, and MCP responses before returning content to the model context.",
+      "status": "partial",
+      "shortNote": "Structural envelope defanging, no secret redaction.",
+      "detail": "escapeSystemReminderTags (packages/core/src/utils/xml.ts:176) normalizes zero-width/bidi/C0/C1 out of tag candidates then escapes </system-reminder> variants with a linear backtracking-free matcher (:115-119 cites polynomial-ReDoS defense); packages/core/src/tools/monitor.ts:87-120 inserts U+200B after < to defang envelope tags in untrusted log output; packages/core/src/ipc/peer-envelope.ts:113 defangs cross-session messages; MCP resource content is wrapped in a per-call random nonce envelope (tools/mcp-resource-content.ts:59). No secret-value redaction of tool output en route to the model."
+    },
+    {
+      "criterionId": "sensitive-path-redaction",
+      "name": "Sensitive-path whole-value redaction",
+      "category": "detection",
+      "weight": 1,
+      "description": "Recognizes credential-bearing paths (such as `.env` files and key stores) and redacts all values while preserving key structure.",
+      "status": "absent",
+      "shortNote": "Path gating and search exclusion, not value redaction.",
+      "detail": ".env is excluded from search listings (packages/harness/core/src/utils/ignorePatterns.ts:88 SYSTEM_FILE_EXCLUDES includes '**/.env') and sensitive-path reads route to the permission system (harness/core/src/tools/shell-permissions/shellPermissions.ts:1331), but nothing recognizes .env/.netrc/*.pem and replaces their values with redaction markers."
+    },
+    {
+      "criterionId": "json-key-drop",
+      "name": "JSON key-drop",
+      "category": "detection",
+      "weight": 1,
+      "description": "Inspects structured JSON tool responses and drops values under credential-shaped keys (`apiKey`, `sessionToken`, `privateKey`, etc.).",
+      "status": "partial",
+      "shortNote": "Daemon-UI normalizer boundary only, not model context.",
+      "detail": "packages/sdk-typescript/src/daemon/ui/utils.ts:146 redactSensitiveFields() replaces values under apiKey/token/password/secret_key/access_key/*_password with '[redacted]', applied to rawInput/rawOutput/toolCall/event data in the normalizer (sdk-typescript/src/daemon/ui/normalizer.ts:1388-1473). It protects UI transcripts; no equivalent exists in packages/core tool-result paths."
+    },
+    {
+      "criterionId": "known-value-registry",
+      "name": "Known-value registry",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Maintains an in-memory registry of active session/provider secrets to guarantee exact-literal scrubbing across all surfaces.",
+      "status": "absent",
+      "shortNote": "INTERNAL_SECRET_ENV_VARS is a name denylist, not values.",
+      "detail": "No registry of live credential literals exists. Closest analogs are unrelated: omni/index.ts:137 scrubs known filesystem paths from error messages; INTERNAL_SECRET_ENV_VARS (packages/core/src/utils/sanitize-child-env.ts:38-44) is a variable-name denylist."
+    },
+    {
+      "criterionId": "learned-secret-memory",
+      "name": "Learned-secret memory",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Remembers previously judged secrets via non-reversible digests so they stay scrubbed even in false-positive-suppressed code reads.",
+      "status": "absent",
+      "shortNote": "Digests are integrity/loop-detection only.",
+      "detail": "sha256/createHmac usage is confined to output digests (tools/truncation.ts:304-311), loop detection (services/loopDetectionService.ts:815), script approval (tools/workflow/workflow.ts:1337), and transcript integrity HMAC (services/session-transcript-reader.ts:1083). No digest store of judged secrets exists."
+    },
+    {
+      "criterionId": "provider-wire-mask",
+      "name": "Provider-wire last-resort mask",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Scans the final outbound LLM API request body before transmission to catch anything that slipped upstream — including user-pasted secrets.",
+      "status": "absent",
+      "shortNote": "Provider converters pass content through.",
+      "detail": "core/anthropicContentGenerator/converter.ts and core/openaiContentGenerator/converter.ts pass content through unmodified. The only outbound-path redaction is telemetry (telemetry/session-tracing.ts:480 redactUrlCredentials(stripAnsiAndControl(s))) and error text (harness/core/src/utils/serverErrorRedaction.ts:32) — neither masks the model request itself."
+    },
+    {
+      "criterionId": "subprocess-env-control",
+      "name": "Subprocess env control",
+      "category": "runtime",
+      "weight": 2,
+      "description": "Restricts which parent environment variables are inherited by spawned shell commands and child tools.",
+      "status": "present",
+      "shortNote": "sanitizeChildEnv applied on every spawn path.",
+      "detail": "INTERNAL_SECRET_ENV_VARS (packages/core/src/utils/sanitize-child-env.ts:38-44: QWEN_SERVER_TOKEN, QWEN_DAEMON_TOKEN, external-tool-guard token, managed-runtime broker token, private ACP capability env) is stripped by sanitizeChildEnv() on shell (services/shellExecutionService.ts:1020,2005), monitor (tools/monitor.ts:408), stdio MCP (tools/mcp-client.ts:2835), hooks (hooks/hookRunner.ts:1631), and sandbox runtime (sandbox/runtime-shell.ts:49). The denylist is intentionally narrow (doc comment 31-36 keeps GH_TOKEN/AWS_* inherited on purpose); the broader harness allow/deny engine (harness/core/src/services/environmentSanitization.ts:22) is off by default (harness/cli/src/config/config.ts:1202-1206)."
+    },
+    {
+      "criterionId": "injection-boundary-sanitizer",
+      "name": "Injection & content-boundary sanitizer",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Neutralizes forged system delimiters, ChatML tokens, zero-width characters, and homoglyphs in untrusted external and repo content.",
+      "status": "present",
+      "shortNote": "Zero-width/C1/forged-delimiter defanging; homoglyphs absent.",
+      "detail": "sanitizeIndexField (packages/core/src/memory/indexer.ts:90-112) maps C0/C1 to space and removes [\\u200b-\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ufeff], defangs markdown, and drops unpaired surrogates; PATH_TARGET_RAW_NON_ASCII (indexer.ts:137-141) covers Unicode Cf/Default_Ignorable/Bidi_Control. Forged delimiters are handled by utils/xml.ts, tools/monitor.ts (U+200B defang), ipc/peer-envelope.ts, and coreToolScheduler.ts:7352 closing-tag scrub. Homoglyph/confusable normalization is absent (packages/web-shell/scripts/generate-confusables.mjs is input-method handling)."
+    },
+    {
+      "criterionId": "redos-guard",
+      "name": "ReDoS guard on user regex",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Prevents catastrophic regex backtracking (DoS or scanner disarm) from user-supplied or workspace-supplied detection rules.",
+      "status": "present",
+      "shortNote": "Per-site linear parsers and bounded quantifiers, test-pinned.",
+      "detail": "permissions/rule-parser.ts:1317 pins multi-wildcard ReDoS risk (test permission-manager.test.ts:1640 'matchesRule handles multi-wildcard patterns without ReDoS'); utils/xml.ts:115-119 replaced a regex with a linear parser because it runs on untrusted content; memory/secret-scanner.ts:72-75 bounds quantifiers {20,512}; additional guards at dashscope.ts:233, coreToolScheduler.ts:858, tools/shell.ts:5459,6656, agents/runtime/workflow-sandbox.ts:38. There is no generic regex-complexity linter — protection is per-site and test-pinned."
+    },
+    {
+      "criterionId": "reversible-tokenization",
+      "name": "Reversible tokenization",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Allows agents to reference or pass secrets via opaque handles without holding plaintext, preventing write-back corruption.",
+      "status": "absent",
+      "shortNote": "No handle machinery anywhere in the repo.",
+      "detail": "No secret-to-opaque-handle substitution mechanism exists anywhere in the repo."
+    },
+    {
+      "criterionId": "ignore-file-boundary",
+      "name": "Ignore-file as secret boundary",
+      "category": "egress",
+      "weight": 1,
+      "description": "Uses VCS ignore rules (`.gitignore`) as an automatic fence keeping untracked `.env` files out of both git history and agent context.",
+      "status": "partial",
+      "shortNote": "Default-on filtering, but reads bypass it.",
+      "detail": "tools/ripGrep.ts:492 (!parser.isIgnored(absolutePath)), tools/ls.ts:47,342-347, and glob honor .gitignore/.qwenignore by default, and the harness hard-excludes **/.env (harness/core/src/utils/ignorePatterns.ts:88). But ignored files remain reachable via direct read_file/shell (cat .env), and git history is scanned without ignore filtering — discoverability filter, not a security boundary."
+    },
+    {
+      "criterionId": "os-kernel-sandboxing",
+      "name": "OS / kernel sandboxing",
+      "category": "egress",
+      "weight": 2,
+      "description": "Isolates agent subprocesses using native OS/kernel sandboxing primitives (e.g., Landlock/bubblewrap on Linux, Seatbelt on macOS, AppContainers/Job Objects/WFP on Windows).",
+      "status": "present",
+      "shortNote": "bwrap/Landlock on Linux, Seatbelt on macOS; Windows absent.",
+      "detail": "packages/cli/src/config/execution-sandbox-settings.ts:18 backend?: 'auto' | 'bwrap' | 'landlock'; packages/core/src/sandbox/bwrap-execution.ts:99 pushes --unshare-net for closed network; landlock-execution.ts probes ABI-3 capabilities and reports enforcement: 'partial'; sandbox/file-worker-client.ts:25 read-only policy refuses writes. Prompts disclose the limits (core/prompts.ts:620 'Enforcement is partial'; :632 Seatbelt notice). Container/Seatbelt re-exec via cli/src/serve/sandbox.ts:77 BUILTIN_SEATBELT_PROFILES and :270-286; --sandbox docker|podman|sandbox-exec (cli/src/config/top-level-options.ts:244). Windows Job Objects: absent; seccomp appears only as a Docker probe signal."
+    },
+    {
+      "criterionId": "brokered-egress-isolation",
+      "name": "Brokered egress isolation",
+      "category": "egress",
+      "weight": 2,
+      "description": "Isolates outbound network calls through an allowlisted loopback proxy and credential broker that blocks private/metadata IPs and unauthorized hosts.",
+      "status": "partial",
+      "shortNote": "Loopback tool-guard broker for tool calls; no credential proxy.",
+      "detail": "qwen serve --external-tool-guard-mode required --external-tool-guard-endpoint http://127.0.0.1:8787 (cli/src/commands/serve.ts:905-919, run-qwen-serve.ts:4817-4869 RequiredExternalToolGuard) brokers every tool call through an allowlist-only loopback HTTP guard. But there is no credential-broker proxy stripping secrets from egress; traffic control is bwrap --unshare-net plus the SSRF policy."
+    },
+    {
+      "criterionId": "tool-url-credential-guard",
+      "name": "Tool-URL credential egress guard",
+      "category": "egress",
+      "weight": 1,
+      "description": "Inspects outbound URL query parameters on model-chosen fetch/download/MCP requests and aborts before dialing if a secret or high-entropy token is detected.",
+      "status": "present",
+      "shortNote": "Credential URLs rejected; redirect and IP pinning.",
+      "detail": "tools/web-fetch.ts:926 rejects credential-bearing URLs ('The url must not include credentials'); utils/fetch.ts:173-191 isPermittedRedirect allows only same-protocol/port/host and refuses redirects carrying username/password (:189); @qwen-code/network-policy pins the resolved IP at dial time (fetch.ts:374 connect: { lookup: target.lookup, rejectUnauthorized: true }). WebFetch always returns 'ask' permission (web-fetch.ts:802-815) because a GET discloses its full path and query as an exfiltration channel."
+    },
+    {
+      "criterionId": "repo-tooling-trust-gate",
+      "name": "Repo-tooling trust gate",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Refuses to execute repository-defined MCP servers, configs, or scheduled tasks until the operator explicitly trusts the workspace.",
+      "status": "present",
+      "shortNote": "Folder trust gates MCP, skills, hooks, subagents, LSP.",
+      "detail": "tools/mcp-client-manager.ts:1301 skips MCP servers in untrusted folders; tools/mcp-tool.ts:405 grants trust=allow only with isTrustedFolder(); project-skill side effects require isExplicitlyTrustedFolder() (tools/skill-utils.ts:360-362,524); subagents gated (subagents/subagent-manager.ts:1034,1211); LSP workspace servers and privileged agent modes gated (config/settingsSchema.ts:3545, tools/agent/agent.ts:474-495). Untrusted workspace settings are dropped from merge entirely (cli/src/config/settings.ts:340 'Untrusted workspaces are ignored in merge, so they cannot shadow user modelProviders')."
+    },
+    {
+      "criterionId": "config-security-floor",
+      "name": "Config security floor",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Prevents checked-in repository or workspace configuration files from weakening security controls below the user/system baseline.",
+      "status": "present",
+      "shortNote": "WORKSPACE_RESTRICTED_SETTINGS; system outranks workspace.",
+      "detail": "cli/src/config/settings.ts:417 WORKSPACE_RESTRICTED_SETTINGS with warnings at :424-464: security.allowPrivateNetworkHooks is honored only from User/System/SystemDefaults scopes ('a cloned repository cannot self-grant this bypass', settingsSchema.ts:3853); allowedHttpHookUrls workspace value 'can narrow but never replace your whitelist' (:3839); execution sandbox is operator-scope only (test execution-sandbox-settings.test.ts:121 'workspace cannot enable the mode'). System scope always outranks workspace (settings.test.ts:5018)."
+    },
+    {
+      "criterionId": "git-config-write-guard",
+      "name": ".git/* & config write-guard",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Hard-blocks agent writes to `.git/hooks`, `.git/config`, and workspace/agent configuration files to prevent persistence or self-disarming.",
+      "status": "partial",
+      "shortNote": "Classifier-mediated routing, not an unconditional deny.",
+      "detail": "packages/core/src/permissions/autoMode.ts:152-174 PERSISTENCE_PATH_PATTERNS (/(^|\\/)\\.git(?:\\/|$)/, .husky/) and SELF_MODIFICATION_PATH_PATTERNS (.qwen/settings*.json, qwen|agents.md, .mcp.json) remove these paths from the AUTO-edit fast-path and route them to the LLM classifier or an explicit permission rule — writable after classification/allow; YOLO mode bypasses. The harness classifier lists git-hook installation as 'Unauthorized Persistence' (harness/core/src/permissions/permission-modes/auto/classifier-prompt.ts:288)."
+    },
+    {
+      "criterionId": "strict-tls",
+      "name": "Strict TLS (no global bypass)",
+      "category": "egress",
+      "weight": 1,
+      "description": "Enforces TLS certificate verification on outbound provider and tool requests without exposing a global TLS-disable flag.",
+      "status": "partial",
+      "shortNote": "Default-on, but --insecure/QWEN_TLS_INSECURE bypass exists.",
+      "detail": "TLS verification defaults on (utils/fetch.ts:374 rejectUnauthorized: true), but --insecure / QWEN_TLS_INSECURE=1 globally disables certificate verification (cli/src/config/top-level-options.ts:145, packages/core/src/utils/fetch.ts:645,649), propagates through the SDK (sdk-typescript/src/transport/ProcessTransport.ts:443-444), and the daemon special-cases NODE_TLS_REJECT_UNAUTHORIZED === '0' (cli/src/serve/run-qwen-serve.ts:10622). Strict by default, no strict-TLS floor."
+    },
+    {
+      "criterionId": "symlink-path-containment",
+      "name": "Symlink & path-traversal containment",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Resolves symlinks (`EvalSymlinks` / `O_NOFOLLOW`) and canonicalizes paths before file reads or edits so malicious repo symlinks or `../../` traversals cannot escape the workspace.",
+      "status": "present",
+      "shortNote": "realpathNearestExisting plus no-follow opens.",
+      "detail": "tools/file-read-permission.ts:13,25,34 canonicalizes candidate and roots via realpathNearestExisting ('Roots are canonicalized too'); realpath boundaries in tools/workflow/workflow.ts:1155-1183 ('the security check is the realpath boundary in the loader'), skills/turn-skill-snapshot.ts:98,198, worktree-snapshot-service.ts:739-846 (parent-symlink resolution before deletion); utils/no-follow-open.ts treats ELOOP as symlink escape; daemon .env loading refuses symlinked untrusted workspaces (cli/src/serve/fast-path.test.ts:3751)."
+    },
+    {
+      "criterionId": "os-enforced-network-isolation",
+      "name": "OS-enforced network / raw-socket isolation",
+      "category": "egress",
+      "weight": 2,
+      "description": "Confines child processes at the OS/kernel network-namespace or firewall layer so proxy-unaware binaries, raw sockets, and non-HTTP protocols cannot bypass the egress proxy.",
+      "status": "present",
+      "shortNote": "bwrap --unshare-net plus pinned-lookup SSRF policy.",
+      "detail": "packages/core/src/sandbox/bwrap-execution.ts:99 gives the child a bare network namespace when network: 'closed'. In-process, packages/network-policy/src/network-policy.ts maintains blockedAddresses/privateAddresses blocklists (incl. 169.254.0.0/16 and EC2 ULA metadata fd00:ec2::254, line 57) and resolveNetworkTarget returns a pinned lookup so DNS rebinding can't swap the IP post-check (utils/fetch.ts:137-163 isPrivateIp/isPrivateHost). allowPrivateNetworkHooks skips IP checks but cloud metadata hostnames remain blocked (settingsSchema.ts:3853). macOS/Windows lack equivalent confinement."
+    },
+    {
+      "criterionId": "mcp-tool-poisoning-defense",
+      "name": "MCP tool-poisoning & rug-pull defense",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Pins MCP tool schemas after connection to detect mid-session description mutations ('rug-pulls') and isolates local stdio MCP servers inside the same sandbox and stripped env as shell tools.",
+      "status": "partial",
+      "shortNote": "Trust gating + stripped env; no schema digesting.",
+      "detail": "mcp-tool.ts:399-405 grants trust='allow' only inside a trusted folder; untrusted-folder servers are skipped (mcp-client-manager.ts:1301); stdio servers spawn with sanitizeChildEnv (mcp-client.ts:2835). Server-controlled metadata is injection-aware (core/environmentContext.ts:240,441 — when tools change post-startup the model is told to treat names/descriptions as registry-supplied metadata, not instructions), but there is no pinned schema hash or diff alert. The harness adds mcp-discovery-isolation and permissions.autoMode.mcp.forwardArguments controls (harness/core/src/mcp/tools/mcp-discovery-isolation.test.ts, tools/tools.ts:407)."
+    },
+    {
+      "criterionId": "at-rest-session-scrubbing",
+      "name": "At-rest session & log scrubbing",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Scrubs secrets from both tool results and assistant-authored tool inputs (bash commands, grep patterns, edit bodies) before persisting to local SQLite/JSONL session stores.",
+      "status": "absent",
+      "shortNote": "Structural reshaping only; env-redaction policy off by default.",
+      "detail": "services/chatRecordingService.ts:220-294 sanitizeToolCallResultForRecording/sanitizeFileDiffForRecording reshape tool results for the recording, but session files carry raw tool output — no secret redaction before persistence. The harness defines an environmentVariableRedaction policy (harness/resource/src/settings/settingsSchema.ts:2477-2514) but its default is disabled (harness/core/src/config/config.ts:1839 ?? false)."
+    },
+    {
+      "criterionId": "terminal-escape-sanitization",
+      "name": "Terminal-escape injection sanitization",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Strips dangerous terminal control sequences (OSC-52 clipboard writes, DCS/Sixel, 8-bit C1 controls) from tool output while preserving safe ANSI CSI color.",
+      "status": "present",
+      "shortNote": "stripAnsiAndControl plus OSC-52 a11y guard.",
+      "detail": "packages/core/src/utils/textUtils.ts:23 stripAnsiAndControl() removes terminal escapes, C0/C1 controls, and Unicode format chars, applied on log/status sinks (cli/src/utils/stdioHelpers.ts:27-35) and echoed reasons (cli/src/utils/errors.ts:207-211). The accessibility path explicitly guards OSC-52 (cli/src/ui/opentui/a11y-screen-reader.ts:172-173, pinned by tests feeding C1-form OSC 52 payloads, a11y-screen-reader.test.ts:301); outbound OSC construction strips control chars (cli/src/utils/osc.ts:85) and OSC-8 hyperlink targets are scheme-allowlisted (cli/src/ui/utils/osc8.ts:58-71). Sixel/DCS covered by generic escape stripping (cli/src/ui/utils/tool-group-summary.ts:182)."
+    },
+    {
+      "criterionId": "local-daemon-api-hardening",
+      "name": "Local daemon / headless API hardening",
+      "category": "egress",
+      "weight": 1,
+      "description": "Hardens local HTTP/WebSocket/ACP server modes against DNS rebinding and CSRF by binding strictly to `127.0.0.1`, requiring per-session auth tokens, and validating `Origin`/`Host` headers.",
+      "status": "present",
+      "shortNote": "Token required off-loopback, Host allowlist, origin control.",
+      "detail": "qwen serve (packages/cli/src/serve/): non-loopback binds refuse to start without QWEN_SERVER_TOKEN/--token (run-qwen-serve.ts:3965-4029, server.test.ts:43285); the loopback Host allowlist runs ahead of pre-auth health routes as DNS-rebinding defense (server.ts:2444-2445; tests: 'rejects requests with an unrelated Host header' server.test.ts:14303, 'Invalid Host header' :5443); --allow-origin refuses wildcards on tokenless loopback (server.ts:2392-2411); ephemeral bearer is generated rather than inherited, and QWEN_SERVER_TOKEN is scrubbed from process.env after read and never applied from workspace .env/settings (cli/src/serve/fast-path.test.ts:2661,3236)."
+    },
+    {
+      "criterionId": "telemetry-diagnostic-egress",
+      "name": "Telemetry & crash-report egress hygiene",
+      "category": "egress",
+      "weight": 1,
+      "description": "Prevents background exfiltration of prompts, workspace paths, or secrets via analytics, OTLP traces, or crash reporters: zero default-on uploads (fail-closed opt-in) or scrubbed payloads that strictly honor kill-switches.",
+      "status": "partial",
+      "shortNote": "usageStatisticsEnabled defaults true; payloads sanitized.",
+      "detail": "privacy.usageStatisticsEnabled defaults to true (cli/src/config/settingsSchema.ts:1596-1601) — opt-out, not opt-in. Payloads are sanitized: sanitizeHookName (telemetry/sanitize.ts:26) strips paths/args/credentials from hook command names; session-tracing.ts:480 applies stripAnsiAndControl + redactUrlCredentials; extension/redaction.ts:18 removes URL userinfo. OpenTelemetry export is opt-in via OTEL_*/QWEN_* env (telemetry/config.ts:202-269) with attribute-length limits (sdk-impl.ts:421-422). No dedicated crash-report service found."
+    }
+  ]
+}

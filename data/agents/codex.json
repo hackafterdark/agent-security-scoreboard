@@ -1,0 +1,296 @@
+{
+  "_instructions": {
+    "allowedStatuses": ["present", "partial", "planned", "absent", "unknown"],
+    "statusWeights": {
+      "present": 1,
+      "partial": 0.5,
+      "planned": 0.25,
+      "absent": 0,
+      "unknown": 0
+    },
+    "notes": "Fill out the agent block and each criterion entry below. Use `unknown` for anything not verifiable from source or public documentation."
+  },
+  "agent": {
+    "id": "codex",
+    "name": "OpenAI Codex CLI",
+    "shortName": "Codex",
+    "url": "https://github.com/openai/codex",
+    "stack": "Rust (codex-rs workspace) with npm/Python wrappers",
+    "posture": "Kernel sandbox plus credential brokering",
+    "summary": "Codex concentrates its security budget on OS/kernel enforcement: every shell/exec call is wrapped in Seatbelt (macOS), bubblewrap+seccomp+Landlock (Linux), or a Windows restricted-token/WFP sandbox, with `.git`/`.codex`/`.aws`/`.agents` writes hard-blocked and repo-defined config gated behind project trust. Secret hygiene is boundary-based rather than content-based: a 4-pattern regex sanitizer serves display/log hygiene, while real credentials are kept out of reach by env virtualization and a loopback credential broker. The weaker edge is model-bound content processing — no homoglyph/delimiter-forgery defense, no generic JSON key-drop, and telemetry defaulting to on.",
+    "lastReviewed": "2026-11-25",
+    "isClosedSource": false
+  },
+  "evaluations": [
+    {
+      "criterionId": "detection-engine",
+      "name": "Detection engine",
+      "category": "detection",
+      "weight": 2,
+      "description": "Runtime secret detection engine scanning text for vendor tokens, private keys, and high-entropy credentials.",
+      "status": "partial",
+      "shortNote": "4-pattern regex sanitizer, no entropy scoring.",
+      "detail": "codex-rs/secrets/src/sanitizer.rs:4-6 defines only OPENAI_KEY_REGEX (`sk-[A-Za-z0-9]{20,}`) and AWS_ACCESS_KEY_ID_REGEX (`\\bAKIA[0-9A-Z]{16}\\b`) plus two siblings, applied as diagnostic hygiene rather than as a detection engine. No Shannon-entropy or gitleaks-style classification exists (grep for entropy/gitleaks hits only RNG seeding and a keyring comment)."
+    },
+    {
+      "criterionId": "agent-callable-scan-tool",
+      "name": "Agent-callable secret-scan tool",
+      "category": "detection",
+      "weight": 1,
+      "description": "Exposes a dedicated secret scanner tool the model can invoke to audit user codebases or git history with redacted findings.",
+      "status": "absent",
+      "shortNote": "No secret-scan handler in the tool registry.",
+      "detail": "No `secret`-named tool handler exists under codex-rs/core/src/tools/ (grep hits are test fixtures only). SecretsManager (codex-rs/secrets/src/lib.rs:99) is an internal keyring-backed store, not model-facing."
+    },
+    {
+      "criterionId": "tool-output-file-scan",
+      "name": "Tool-output & file-read scan",
+      "category": "detection",
+      "weight": 2,
+      "description": "Scans shell output, file views, grep hits, and MCP responses before returning content to the model context.",
+      "status": "partial",
+      "shortNote": "Redaction on display/upload paths only.",
+      "detail": "redact_secrets is applied to client-facing command displays (codex-rs/app-server-protocol/src/protocol/item_builders.rs:58,156) and memory-upload prompts (codex-rs/memories/write/src/phase1.rs:432), but exec stdout, grep hits, and MCP results reach the model unscrubbed; that role is instead filled structurally by the credential broker's virtualize_text (codex-rs/network-proxy/src/credential_broker.rs:1202)."
+    },
+    {
+      "criterionId": "sensitive-path-redaction",
+      "name": "Sensitive-path whole-value redaction",
+      "category": "detection",
+      "weight": 1,
+      "description": "Recognizes credential-bearing paths (such as `.env` files and key stores) and redacts all values while preserving key structure.",
+      "status": "partial",
+      "shortNote": "Deny-read globs, not value redaction.",
+      "detail": "Codex makes sensitive files unreadable instead of redacting them: deny-read globs such as `**/*.env` and `**/*/*.pem` are resolved in codex-rs/windows-sandbox-rs/src/deny_read_resolver.rs:353 and applied cross-platform via the sandboxing manager. Env vars are additionally excluded by name shape (`*KEY*`, `*SECRET*`, `*TOKEN*`) at codex-rs/protocol/src/shell_environment.rs:148-150. No value-level masking of file contents exists."
+    },
+    {
+      "criterionId": "json-key-drop",
+      "name": "JSON key-drop",
+      "category": "detection",
+      "weight": 1,
+      "description": "Inspects structured JSON tool responses and drops values under credential-shaped keys (`apiKey`, `sessionToken`, `privateKey`, etc.).",
+      "status": "partial",
+      "shortNote": "Targeted field drops only.",
+      "detail": "codex-rs/app-server-transport/src/transport/remote_control/enroll.rs:451-457 replaces known sensitive fields (`remote_control_token`, `pairing_code`, `manual_pairing_code`) with `<redacted>`. There is no generic credential-shaped-key sanitizer over tool/MCP JSON."
+    },
+    {
+      "criterionId": "known-value-registry",
+      "name": "Known-value registry",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Maintains an in-memory registry of active session/provider secrets to guarantee exact-literal scrubbing across all surfaces.",
+      "status": "present",
+      "shortNote": "Credential broker registers and matches live values.",
+      "detail": "codex-rs/network-proxy/src/credential_broker.rs:1202 implements virtualize_text() over registered credentials, discovery runs at runtime.rs:644 (discover_parent_credentials_for_environment), and child aliases are matched at codex-rs/network-proxy/src/proxy.rs:1384. Registry scope is broker/provider credentials rather than arbitrary literals."
+    },
+    {
+      "criterionId": "learned-secret-memory",
+      "name": "Learned-secret memory",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Remembers previously judged secrets via non-reversible digests so they stay scrubbed even in false-positive-suppressed code reads.",
+      "status": "absent",
+      "shortNote": "Digests exist but feed nothing back.",
+      "detail": "SHA-256 digests are used for the keyring passphrase (codex-rs/secrets/src/local.rs:250) and websocket auth tokens (codex-rs/websocket-auth/src/lib.rs), but no learned-secret store is consulted when redacting future output."
+    },
+    {
+      "criterionId": "provider-wire-mask",
+      "name": "Provider-wire last-resort mask",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Scans the final outbound LLM API request body before transmission to catch anything that slipped upstream — including user-pasted secrets.",
+      "status": "partial",
+      "shortNote": "Log suppression, not a wire mask.",
+      "detail": "codex-rs/http-client/src/request.rs:77-80 returns `b\"<redacted>\"` from trace_bytes() when omit_from_logs is set — that hides bodies from diagnostics, it does not mask the transmitted request. Scrubbing happens upstream via env virtualization, not at the final egress boundary."
+    },
+    {
+      "criterionId": "subprocess-env-control",
+      "name": "Subprocess env control",
+      "category": "runtime",
+      "weight": 2,
+      "description": "Restricts which parent environment variables are inherited by spawned shell commands and child tools.",
+      "status": "present",
+      "shortNote": "Non-inheritable denylist plus configurable policy.",
+      "detail": "codex-rs/protocol/src/shell_environment.rs:19 defines NON_INHERITABLE_ENV_VARS (exec-server noise token, NODE_REPL_AUTH_TOKEN, guardian decisions key, SPIFFE identity vars) and scrub_non_inheritable_env_vars() at line 55 enforces it; ShellEnvironmentPolicy supports inherit=All/None/Core (lines 122-138) with default `*KEY*`/`*SECRET*`/`*TOKEN*` excludes. MCP stdio servers inherit only core env (codex-rs/rmcp-client/src/stdio_server_launcher.rs:1018)."
+    },
+    {
+      "criterionId": "injection-boundary-sanitizer",
+      "name": "Injection & content-boundary sanitizer",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Neutralizes forged system delimiters, ChatML tokens, zero-width characters, and homoglyphs in untrusted external and repo content.",
+      "status": "partial",
+      "shortNote": "Terminal-boundary bidi/zero-width only.",
+      "detail": "codex-rs/tui/src/terminal_title.rs:123 strips BEL/ESC/U+202E/U+FEFF from terminal titles and codex-rs/tui/src/terminal_hyperlinks/bidi.rs:47 handles zero-width direction overrides, but there is no homoglyph normalizer or forged-delimiter defanger on content entering the model context."
+    },
+    {
+      "criterionId": "redos-guard",
+      "name": "ReDoS guard on user regex",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Prevents catastrophic regex backtracking (DoS or scanner disarm) from user-supplied or workspace-supplied detection rules.",
+      "status": "present",
+      "shortNote": "Size-capped, linear-time engines.",
+      "detail": "codex-rs/network-proxy/src/credential_broker/configured.rs:159-166 builds user-configured credential matchers with size_limit(1<<20)/dfa_size_limit(1<<20) and evaluates them with a Thompson/PikeVM linear engine (nfa_size_limit 1<<20). Rollout search escapes user input (codex-rs/rollout/src/search.rs:313)."
+    },
+    {
+      "criterionId": "reversible-tokenization",
+      "name": "Reversible tokenization",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Allows agents to reference or pass secrets via opaque handles without holding plaintext, preventing write-back corruption.",
+      "status": "present",
+      "shortNote": "Broker dummies restored at egress.",
+      "detail": "codex-rs/network-proxy/src/credential_broker.rs:1202 (virtualize_text) replaces real credentials with generated dummies and line 1260 (restore_text) re-injects them only at the brokered loopback proxy; shell snapshots are credential-virtualized too (codex-rs/exec-server/src/shell_snapshot_credentials.rs)."
+    },
+    {
+      "criterionId": "ignore-file-boundary",
+      "name": "Ignore-file as secret boundary",
+      "category": "egress",
+      "weight": 1,
+      "description": "Uses VCS ignore rules (`.gitignore`) as an automatic fence keeping untracked `.env` files out of both git history and agent context.",
+      "status": "absent",
+      "shortNote": "Gitignore is search scoping only.",
+      "detail": "codex-rs/file-search/src/lib.rs:125-128 honors .gitignore for walk scoping, but nothing treats ignore rules as a secret boundary; sensitive files are protected via deny-read globs instead."
+    },
+    {
+      "criterionId": "os-kernel-sandboxing",
+      "name": "OS / kernel sandboxing",
+      "category": "egress",
+      "weight": 2,
+      "description": "Isolates agent subprocesses using native OS/kernel sandboxing primitives (e.g., Landlock/bubblewrap on Linux, Seatbelt on macOS, AppContainers/Job Objects/WFP on Windows).",
+      "status": "present",
+      "shortNote": "All three platforms covered.",
+      "detail": "Linux: bubblewrap + seccomp with legacy Landlock fallback (codex-rs/linux-sandbox/src/seccomp.rs:94 installs Landlock rules; codex-rs/sandboxing/src/linux.rs wires the helper). macOS: Seatbelt via sandbox-exec (codex-rs/sandboxing/src/seatbelt.rs:289). Windows: dedicated restricted-token/ACL/AppContainer sandbox (codex-rs/windows-sandbox-rs/)."
+    },
+    {
+      "criterionId": "brokered-egress-isolation",
+      "name": "Brokered egress isolation",
+      "category": "egress",
+      "weight": 2,
+      "description": "Isolates outbound network calls through an allowlisted loopback proxy and credential broker that blocks private/metadata IPs and unauthorized hosts.",
+      "status": "present",
+      "shortNote": "Loopback proxy, SSRF blocking, credential broker.",
+      "detail": "codex-rs/network-proxy/src/proxy.rs:335 reserves loopback-only listeners; policy.rs:121 (is_private_network_ip) blocks private ranges including 169.254.169.254 (runtime.rs:2162 test) and rejects loopback unless explicitly allowlisted (runtime.rs:1986). Credential injection requires MITM mode (state.rs:87-88)."
+    },
+    {
+      "criterionId": "tool-url-credential-guard",
+      "name": "Tool-URL credential egress guard",
+      "category": "egress",
+      "weight": 1,
+      "description": "Inspects outbound URL query parameters on model-chosen fetch/download/MCP requests and aborts before dialing if a secret or high-entropy token is detected.",
+      "status": "partial",
+      "shortNote": "Cross-origin credential stripping, no query-param scan.",
+      "detail": "The HTTP layer strips credentials on cross-origin redirects (codex-rs/http-client/src/outbound_proxy_redirect_coverage_tests.rs:144) and git remotes are sanitized (codex-rs/protocol/src/sanitized_git_url.rs), but no per-tool guard inspects query parameters for secrets before dialing."
+    },
+    {
+      "criterionId": "repo-tooling-trust-gate",
+      "name": "Repo-tooling trust gate",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Refuses to execute repository-defined MCP servers, configs, or scheduled tasks until the operator explicitly trusts the workspace.",
+      "status": "present",
+      "shortNote": "TrustLevel::Untrusted bails; hooks gated too.",
+      "detail": "codex-rs/exec/src/lib.rs:587,696 bails on TrustLevel::Untrusted with guidance to run `codex exec --trust`; hooks carry HookTrustStatus::Untrusted gating (codex-rs/hooks/src/engine/discovery.rs:1086). Project-local config is loaded but disabled for untrusted directories."
+    },
+    {
+      "criterionId": "config-security-floor",
+      "name": "Config security floor",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Prevents checked-in repository or workspace configuration files from weakening security controls below the user/system baseline.",
+      "status": "present",
+      "shortNote": "Repo config denylist plus admin requirements layer.",
+      "detail": "codex-rs/config/src/loader/mod.rs:100-117 defines PROJECT_LOCAL_CONFIG_DENYLIST (openai_base_url, model_providers, notify, ...) with the comment that repository contents must not choose where credentials are sent; admin requirements.toml layers stack only-tightening constraints (codex-rs/config/src/requirements_layers/stack.rs:223 merges deny-read requirements)."
+    },
+    {
+      "criterionId": "git-config-write-guard",
+      "name": ".git/* & config write-guard",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Hard-blocks agent writes to `.git/hooks`, `.git/config`, and workspace/agent configuration files to prevent persistence or self-disarming.",
+      "status": "present",
+      "shortNote": "PROTECTED_METADATA_PATH_NAMES enforced pre-exec.",
+      "detail": "codex-rs/protocol/src/permissions.rs:57 declares PROTECTED_METADATA_PATH_NAMES = [.git, .agents, .codex, .aws]; forbidden_agent_metadata_write (line 73) and codex-rs/core/src/tools/orchestrator.rs:247 enforce it, and bwrap auto-masks the subpaths (codex-rs/linux-sandbox/src/bwrap.rs:449-451)."
+    },
+    {
+      "criterionId": "strict-tls",
+      "name": "Strict TLS (no global bypass)",
+      "category": "egress",
+      "weight": 1,
+      "description": "Enforces TLS certificate verification on outbound provider and tool requests without exposing a global TLS-disable flag.",
+      "status": "present",
+      "shortNote": "No bypass flag; insecure flag was removed.",
+      "detail": "No certificate-bypass flag exists; trust boundaries enforce https-or-loopback (codex-rs/workload-identity/src/exchange.rs:243, codex-rs/runtime-agent-instance/src/registration.rs:36), and the CLI test app_server_rejects_removed_insecure_non_loopback_flag (codex-rs/cli/src/main.rs:4892) shows the insecure option was removed rather than kept."
+    },
+    {
+      "criterionId": "symlink-path-containment",
+      "name": "Symlink & path-traversal containment",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Resolves symlinks (`EvalSymlinks` / `O_NOFOLLOW`) and canonicalizes paths before file reads or edits so malicious repo symlinks or `../../` traversals cannot escape the workspace.",
+      "status": "present",
+      "shortNote": "Canonicalization plus reparse-point rejection.",
+      "detail": "canonicalize_existing_preserving_symlinks (codex-rs/tui/src/lib.rs:907), Windows path normalization (codex-rs/windows-sandbox-rs/src/path_normalization.rs), reparse-point rejection (codex-rs/windows-sandbox-rs/src/no_reparse_dir.rs), and deny-read resolution across symlinked secrets (codex-rs/windows-sandbox-rs/src/deny_read_resolver.rs:710)."
+    },
+    {
+      "criterionId": "os-enforced-network-isolation",
+      "name": "OS-enforced network / raw-socket isolation",
+      "category": "egress",
+      "weight": 2,
+      "description": "Confines child processes at the OS/kernel network-namespace or firewall layer so proxy-unaware binaries, raw sockets, and non-HTTP protocols cannot bypass the egress proxy.",
+      "status": "present",
+      "shortNote": "bwrap --unshare-net + seccomp; WFP on Windows.",
+      "detail": "codex-rs/linux-sandbox/src/bwrap.rs:287,362 pushes --unshare-net with seccomp syscall filtering (codex-rs/linux-sandbox/src/seccomp.rs) and a userspace TCP bridge for managed proxying (managed_tcp_stack.rs). Windows enforces via WFP firewall filters (codex-rs/windows-sandbox-rs/src/wfp.rs:143, wfp/filter_specs.rs)."
+    },
+    {
+      "criterionId": "mcp-tool-poisoning-defense",
+      "name": "MCP tool-poisoning & rug-pull defense",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Pins MCP tool schemas after connection to detect mid-session description mutations ('rug-pulls') and isolates local stdio MCP servers inside the same sandbox and stripped env as shell tools.",
+      "status": "partial",
+      "shortNote": "Stripped-env stdio, no schema pinning.",
+      "detail": "Stdio MCP servers inherit only core env (codex-rs/rmcp-client/src/stdio_server_launcher.rs:1018) and untrusted tool descriptions are downgraded to non-authorizing text (codex-rs/guardian-context/src/preparation/mod.rs:394), but no schema hash/pin detects mid-session tool mutation."
+    },
+    {
+      "criterionId": "at-rest-session-scrubbing",
+      "name": "At-rest session & log scrubbing",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Scrubs secrets from both tool results and assistant-authored tool inputs (bash commands, grep patterns, edit bodies) before persisting to local SQLite/JSONL session stores.",
+      "status": "partial",
+      "shortNote": "Uploads scrubbed; local rollouts raw.",
+      "detail": "Memory/rollout uploads run redact_secrets (codex-rs/memories/write/src/phase1.rs:432) and Debug impls redact (codex-rs/protocol/src/environment.rs:227), but local rollout JSONL persistence is not passed through redact_secrets."
+    },
+    {
+      "criterionId": "terminal-escape-sanitization",
+      "name": "Terminal-escape injection sanitization",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Strips dangerous terminal control sequences (OSC-52 clipboard writes, DCS/Sixel, 8-bit C1 controls) from tool output while preserving safe ANSI CSI color.",
+      "status": "partial",
+      "shortNote": "Control-char filtering, no C1/DCS layer.",
+      "detail": "codex-rs/tui/src/insert_history.rs:4-5 documents ratatui control-character filtering for untrusted content before trusted hyperlinks are added, and codex-rs/tui/src/terminal_title.rs:123 strips BEL/ESC/RLO/BOM (test at line 278). No dedicated C1/DCS-terminator stripping layer exists beyond that."
+    },
+    {
+      "criterionId": "local-daemon-api-hardening",
+      "name": "Local daemon / headless API hardening",
+      "category": "egress",
+      "weight": 1,
+      "description": "Hardens local HTTP/WebSocket/ACP server modes against DNS rebinding and CSRF by binding strictly to `127.0.0.1`, requiring per-session auth tokens, and validating `Origin`/`Host` headers.",
+      "status": "present",
+      "shortNote": "Non-loopback refusal plus token/JWT auth.",
+      "detail": "codex-rs/websocket-auth/src/lib.rs:279-283 implements is_unauthenticated_non_loopback_listener() so unauthenticated non-loopback binds are refused; auth policies retain token digests or JWT verification secrets, and UDS sockets are forced to 0700 (codex-rs/uds/src/lib.rs:146)."
+    },
+    {
+      "criterionId": "telemetry-diagnostic-egress",
+      "name": "Telemetry & crash-report egress hygiene",
+      "category": "egress",
+      "weight": 1,
+      "description": "Prevents background exfiltration of prompts, workspace paths, or secrets via analytics, OTLP traces, or crash reporters: zero default-on uploads (fail-closed opt-in) or scrubbed payloads that strictly honor kill-switches.",
+      "status": "partial",
+      "shortNote": "Redaction is good; collection is default-on.",
+      "detail": "codex-rs/analytics/src/client.rs:405 enables the queue unless analytics_enabled == Some(false) — default-on with opt-out, no consent gate. Redaction hygiene is otherwise solid (URL redaction in doctor output, `<redacted>` request bodies)."
+    }
+  ]
+}

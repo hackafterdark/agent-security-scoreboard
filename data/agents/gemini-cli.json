@@ -1,0 +1,296 @@
+{
+  "_instructions": {
+    "allowedStatuses": ["present", "partial", "planned", "absent", "unknown"],
+    "statusWeights": {
+      "present": 1,
+      "partial": 0.5,
+      "planned": 0.25,
+      "absent": 0,
+      "unknown": 0
+    },
+    "notes": "Fill out the agent block and each criterion entry below. Use `unknown` for anything not verifiable from source or public documentation."
+  },
+  "agent": {
+    "id": "gemini-cli",
+    "name": "Gemini CLI",
+    "shortName": "Gemini CLI",
+    "url": "https://github.com/google-gemini/gemini-cli",
+    "stack": "TypeScript/Node npm-workspaces monorepo (cli, core, sdk, a2a-server), Ink/React TUI, @google/genai provider layer",
+    "posture": "Layered policy enforcement with kernel sandbox everywhere",
+    "summary": "Gemini CLI carries the strongest non-Python posture reviewed: allow/deny env sanitization with value-shape detection (PEM, AKIA, ghp_, JWT, Stripe, Slack) wired into shell spawn and MCP transports, deny-by-default kernel sandboxes on all three platforms (bubblewrap --unshare-all, Seatbelt, Windows restricted helper), RE2-compiled policy regexes, blocked-path safety checkers with NTFS short-name evasion coverage, hash-pinned project-agent acknowledgement, admin-precedence config floors, and a loopback-or-403 A2A server with constant-time bearer comparison. Its secret-handling half is thin by comparison: no known-value registry, no session scrubbing, no tokenization, and tool output reaches the model verbatim inside <untrusted_context> wrappers.",
+    "lastReviewed": "2026-11-25",
+    "isClosedSource": false
+  },
+  "evaluations": [
+    {
+      "criterionId": "detection-engine",
+      "name": "Detection engine",
+      "category": "detection",
+      "weight": 2,
+      "description": "Runtime secret detection engine scanning text for vendor tokens, private keys, and high-entropy credentials.",
+      "status": "partial",
+      "shortNote": "Value-shape regexes applied to env vars/errors only; no entropy.",
+      "detail": "packages/core/src/services/environmentSanitization.ts:124-141 NEVER_ALLOWED_VALUE_PATTERNS covers PEM private keys (:125), certificates (:126), URL userinfo (:128), ghp_/github_pat_ (:130), AIzaSy (:132), AKIA (:134), JWT (:136), Stripe (:138), Slack (:140); agent-sanitization-utils.ts:86-110 redacts PEM to [REDACTED_PEM]. But detection applies to env values and subagent progress events only — file, shell, and repo content are never scanned; negative greps for entropy/shannon/secret-scan constructs returned nothing."
+    },
+    {
+      "criterionId": "agent-callable-scan-tool",
+      "name": "Agent-callable secret-scan tool",
+      "category": "detection",
+      "weight": 1,
+      "description": "Exposes a dedicated secret scanner tool the model can invoke to audit user codebases or git history with redacted findings.",
+      "status": "absent",
+      "shortNote": "Fixed tool surface; no scanner among the built-in declarations.",
+      "detail": "The built-in tool surface (packages/core/src/tools/definitions/base-declarations.ts:30-138, tool-names.ts:184-203: read_file, write_file, replace, glob, grep_search, run_shell_command, web_fetch, etc.) contains no secret scanner. Negative greps for entropy/secret-scan/detectSecrets returned zero implementation hits."
+    },
+    {
+      "criterionId": "tool-output-file-scan",
+      "name": "Tool-output & file-read scan",
+      "category": "detection",
+      "weight": 2,
+      "description": "Scans shell output, file views, grep hits, and MCP responses before returning content to the model context.",
+      "status": "absent",
+      "shortNote": "Tool masking is token-budget pruning; output reaches model verbatim.",
+      "detail": "toolMaskingProcessor.ts:26-28 and toolOutputMaskingService.ts:157 implement token-budget masking (pruning stale tool output), not content scanning. Shell/MCP output reaches the model wrapped verbatim: shell.ts:1409 wrapUntrusted(llmContent, outputSource), mcp-tool.ts:585 wrapUntrusted(block.text). The sanitizeErrorMessage/sanitizeToolArgs pair (agent-sanitization-utils.ts) is applied only to subagent progress events (local-invocation.ts:136-214), never on the tool-result path."
+    },
+    {
+      "criterionId": "sensitive-path-redaction",
+      "name": "Sensitive-path whole-value redaction",
+      "category": "detection",
+      "weight": 1,
+      "description": "Recognizes credential-bearing paths (such as `.env` files and key stores) and redacts all values while preserving key structure.",
+      "status": "partial",
+      "shortNote": "Sensitive paths are blocked outright, not value-redacted.",
+      "detail": "packages/core/src/utils/paths.ts:783-811 hasBlockedPathSegment blocks .git/.env/node_modules with SAFE_ENV_TEMPLATES exemptions (.env.example/.sample/.template/.dist, :772-777), enforced as DENY at safety/built-in.ts:97-102; sandbox mounts exclude credential files (cli/src/utils/sandboxUtils.ts:56-100 isCredentialOrSensitivePath; core sandboxManager.ts:205-282 findSecretFiles). Recognition is strong, but the response is refusal — no structure-preserving whole-value redaction of .env content on any read path."
+    },
+    {
+      "criterionId": "json-key-drop",
+      "name": "JSON key-drop",
+      "category": "detection",
+      "weight": 1,
+      "description": "Inspects structured JSON tool responses and drops values under credential-shaped keys (`apiKey`, `sessionToken`, `privateKey`, etc.).",
+      "status": "partial",
+      "shortNote": "Key-drop walker exists; scoped to subagent activity display.",
+      "detail": "packages/core/src/utils/agent-sanitization-utils.ts:10-33 defines SENSITIVE_KEY_PATTERNS (apikey/token/secret/credential/authorization/access_token/refresh_token/session_id/cookie/private_key/client_secret) and :39-73 sanitizeToolArgs drops values to '[REDACTED]' recursively — but the only call sites are subagent progress events (local-invocation.ts:162, local-session-invocation.ts:160, browser/browserAgentInvocation.ts:202). Structured tool responses reaching the model are untouched."
+    },
+    {
+      "criterionId": "known-value-registry",
+      "name": "Known-value registry",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Maintains an in-memory registry of active session/provider secrets to guarantee exact-literal scrubbing across all surfaces.",
+      "status": "absent",
+      "shortNote": "No registry of live provider/session literals.",
+      "detail": "Negative greps for knownSecret/secretRegistry/activeSecrets/rememberedSecret constructs returned zero files. Env sanitization scrubs by name/value pattern at spawn time, but there is no registry keyed on the actual active secret strings."
+    },
+    {
+      "criterionId": "learned-secret-memory",
+      "name": "Learned-secret memory",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Remembers previously judged secrets via non-reversible digests so they stay scrubbed even in false-positive-suppressed code reads.",
+      "status": "absent",
+      "shortNote": "No digest-based secret memory.",
+      "detail": "Same negative greps as the known-value registry returned zero. The only hash-pinned acknowledgement store (packages/core/src/agents/acknowledgedAgents.ts) tracks agent-definition hashes, unrelated to secrets."
+    },
+    {
+      "criterionId": "provider-wire-mask",
+      "name": "Provider-wire last-resort mask",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Scans the final outbound LLM API request body before transmission to catch anything that slipped upstream — including user-pasted secrets.",
+      "status": "partial",
+      "shortNote": "Last-mile scrubHistory removes internal fields, not secrets.",
+      "detail": "packages/core/src/core/geminiChat.ts:1040-1053 performs 'last mile scrubbing' of internal tracking properties (callIndex) from the outbound history — structural hygiene, not secret scanning. Negative greps in packages/core/src/core for redact/secret-scrub on the wire path returned nothing else."
+    },
+    {
+      "criterionId": "subprocess-env-control",
+      "name": "Subprocess env control",
+      "category": "runtime",
+      "weight": 2,
+      "description": "Restricts which parent environment variables are inherited by spawned shell commands and child tools.",
+      "status": "present",
+      "shortNote": "Name+value denylists, code-exec env blocks, wired at every spawn.",
+      "detail": "packages/core/src/services/environmentSanitization.ts:13-50 sanitizeEnvironment filters by allow/deny sets; :111-122 NEVER_ALLOWED_NAME_PATTERNS (TOKEN/SECRET/PASSWORD/KEY/AUTH/CREDENTIAL/CERT); :124-141 value-shape patterns; :240-272 BLOCKED_EXECUTION_ENVS (NODE_OPTIONS :241, LD_PRELOAD :252, DYLD_INSERT_LIBRARIES :257, BASH_ENV :263). Wired at shell spawn (shellExecutionService.ts:601), sandbox launch (sandboxManager.ts:301), and MCP transports (mcp-client.ts:1150-1152 with enableEnvironmentVariableRedaction: true). getSecureSanitizationConfig (:202-238) prevents user allowlists from re-admitting forbidden names (:209-222)."
+    },
+    {
+      "criterionId": "injection-boundary-sanitizer",
+      "name": "Injection & content-boundary sanitizer",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Neutralizes forged system delimiters, ChatML tokens, zero-width characters, and homoglyphs in untrusted external and repo content.",
+      "status": "partial",
+      "shortNote": "wrapUntrusted delimiter escaping + zero-width/BiDi strip; no ChatML/homoglyph.",
+      "detail": "packages/core/src/utils/textUtils.ts:182-190 wrapUntrusted escapes forged </untrusted_context> delimiters and sanitizes the source attribute, applied to shell (shell.ts:1396,1409), web fetch/search, and MCP output (mcp-tool.ts:585,613), with a matching system-prompt rule (prompts/snippets.ts:219). packages/cli/src/ui/utils/textUtils.ts:129-145 strips C0/C1/BiDi/zero-width. URL homoglyph detection exists for display (cli/src/ui/utils/urlSecurityUtils.ts:25-30 xn--/non-ASCII hostnames). Negative greps for ChatML/homoglyph defanging of model-bound content returned zero implementation hits."
+    },
+    {
+      "criterionId": "redos-guard",
+      "name": "ReDoS guard on user regex",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Prevents catastrophic regex backtracking (DoS or scanner disarm) from user-supplied or workspace-supplied detection rules.",
+      "status": "present",
+      "shortNote": "RE2JS-compiled policy regexes with explicit unsafe-pattern rejection.",
+      "detail": "packages/core/src/policy/safe-regex.ts:18-43 SafeRegExp compiles user/workspace policy regexes with RE2JS (:38) — linear-time by construction; policy/toml-loader.ts rejects unsafe patterns with 'Unsafe regex pattern (potential ReDoS)' (:565) and safety-checker variant (:704), plus size limits (:552-553, :689-691). agent-sanitization-utils.ts:84 uses a safe iterative PEM matcher with a pinned adversarial test (agent-sanitization-utils.test.ts:30)."
+    },
+    {
+      "criterionId": "reversible-tokenization",
+      "name": "Reversible tokenization",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Allows agents to reference or pass secrets via opaque handles without holding plaintext, preventing write-back corruption.",
+      "status": "absent",
+      "shortNote": "No opaque-handle mechanism for secrets.",
+      "detail": "Negative greps for opaque/tokenize/secret-placeholder constructs returned only shell-word and markdown tokenizers and an HMAC in extension integrity (config/extensions/integrity.ts:202). No mechanism lets the agent reference or pass secrets without plaintext."
+    },
+    {
+      "criterionId": "ignore-file-boundary",
+      "name": "Ignore-file as secret boundary",
+      "category": "egress",
+      "weight": 1,
+      "description": "Uses VCS ignore rules (`.gitignore`) as an automatic fence keeping untracked `.env` files out of both git history and agent context.",
+      "status": "present",
+      "shortNote": ".gitignore + .geminiignore fence on every file tool, refusal tested.",
+      "detail": "packages/core/src/utils/gitIgnoreParser.ts and utils/filesearch/ignore.ts back a default-on fence applied by read-file.ts:307-315, read-many-files.ts:88, ls.ts:46, glob.ts:98, ripGrep.ts:491, getFolderStructure.ts:135-136, bfsFileSearch.ts:188-189, with respect_git_ignore/respect_gemini_ignore declared in base-declarations.ts:20-21; read-file.test.ts:566 pins refusal on ignored paths. Caveats recorded: per-call override (no_ignore/respect_*: false) and run_shell_command bypasses the fence entirely."
+    },
+    {
+      "criterionId": "os-kernel-sandboxing",
+      "name": "OS / kernel sandboxing",
+      "category": "egress",
+      "weight": 2,
+      "description": "Isolates agent subprocesses using native OS/kernel sandboxing primitives (e.g., Landlock/bubblewrap on Linux, Seatbelt on macOS, AppContainers/Job Objects/WFP on Windows).",
+      "status": "present",
+      "shortNote": "bubblewrap / Seatbelt / Windows restricted helper / Docker backends.",
+      "detail": "Linux: packages/core/src/sandbox/linux/bwrapArgsBuilder.ts:45-53 builds --unshare-all --new-session --die-with-parent with --ro-bind / / and tmpfs /tmp. macOS: sandbox/macos/baseProfile.ts:14-15 opens with (version 1)(deny default) SBPL, allow rules added only on grant (seatbeltArgsBuilder.ts:82-273). Windows: sandbox/windows/WindowsSandboxManager.ts + GeminiSandbox.cs restricted helper. Docker backend in cli/src/utils/sandbox.ts:1028 refuses fallback to root execution."
+    },
+    {
+      "criterionId": "brokered-egress-isolation",
+      "name": "Brokered egress isolation",
+      "category": "egress",
+      "weight": 2,
+      "description": "Isolates outbound network calls through an allowlisted loopback proxy and credential broker that blocks private/metadata IPs and unauthorized hosts.",
+      "status": "absent",
+      "shortNote": "Network permission is a boolean; no proxy broker or credential injection.",
+      "detail": "Sandbox network posture is all-or-nothing: baseProfile.ts:219-223 (allow network-outbound/inbound/bind), bwrapArgsBuilder.ts:51-53 conditional --share-net, WindowsSandboxManager.ts:449 0/1 flag. No loopback proxy, no credential broker, no per-host egress allowlist for subprocesses; SANDBOX_PORTS (cli/src/utils/sandboxUtils.ts:369) is a raw port allowlist. SSRF checks in utils/fetch.ts protect the CLI process itself, not sandbox egress."
+    },
+    {
+      "criterionId": "tool-url-credential-guard",
+      "name": "Tool-URL credential egress guard",
+      "category": "egress",
+      "weight": 1,
+      "description": "Inspects outbound URL query parameters on model-chosen fetch/download/MCP requests and aborts before dialing if a secret or high-entropy token is detected.",
+      "status": "partial",
+      "shortNote": "Pre-dial destination guard (fail-closed SSRF); credentials in URLs unchecked.",
+      "detail": "packages/core/src/utils/fetch.ts:444-450 isPrivateIp fails closed (returns true on error) and :471-478 validateUrlDestination rejects metadata/link-local (169.254.0.0/16, fe80::/10) and any private resolved address; web-fetch.ts:274-303 isBlockedHost aborts the request. HTTPS-only enforced for extension downloads (cli/src/config/extensions/github.ts:577-581). But no query-param/userinfo secret detection on model-chosen URLs — the credential-in-URL regex (environmentSanitization.ts:128) applies to env values only."
+    },
+    {
+      "criterionId": "repo-tooling-trust-gate",
+      "name": "Repo-tooling trust gate",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Refuses to execute repository-defined MCP servers, configs, or scheduled tasks until the operator explicitly trusts the workspace.",
+      "status": "present",
+      "shortNote": "Workspace settings discarded untrusted; hash-pinned project agents; MCP trust flags.",
+      "detail": "cli/src/config/settings.ts:272 discards workspace settings entirely when untrusted (const safeWorkspace = isTrusted ? workspace : {}); :765-772 limits untrusted .env to AUTH_ENV_VAR_WHITELIST; core/src/agents/acknowledgedAgents.ts:63-85 requires hash-pinned acknowledgement per project agent; MCP servers gate on isTrustedFolder() && trust (mcp-tool.ts:352) plus an explicit mcp.allowed list (cli/src/config/mcp/mcpServerEnablement.ts:133); trust state machine in core/src/utils/trust.ts and FolderTrustDiscoveryService.ts."
+    },
+    {
+      "criterionId": "config-security-floor",
+      "name": "Config security floor",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Prevents checked-in repository or workspace configuration files from weakening security controls below the user/system baseline.",
+      "status": "present",
+      "shortNote": "Admin precedence, irreversible yolo/always-allow locks, un-bypassable env denylists.",
+      "detail": "cli/src/config/settings.ts:436-451: remote admin settings always take precedence and file-based admin settings are ignored; settingsSchema.ts:1863-1881 disableYoloMode/disableAlwaysAllow are admin-scoped, irreversible locks. core/src/services/environmentSanitization.ts:202-238 getSecureSanitizationConfig filters request-provided allowlists against NEVER_ALLOWED_* so sensitive names cannot be re-admitted (:209-222). Insecure policy dirs filtered (policy/config.ts:217-220); insecure MCP targets skipped (cli/src/config/settings.ts:1534-1594)."
+    },
+    {
+      "criterionId": "git-config-write-guard",
+      "name": ".git/* & config write-guard",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Hard-blocks agent writes to `.git/hooks`, `.git/config`, and workspace/agent configuration files to prevent persistence or self-disarming.",
+      "status": "present",
+      "shortNote": ".git denied (incl. NTFS short-names); .gemini/.vscode escalate; git subprocesses disarmed.",
+      "detail": "core/src/utils/paths.ts:794 blocks .git unconditionally with NTFS 8.3 short-name evasion covered (GIT_SFN_REGEX/ENV_SFN_REGEX :767-770), enforced DENY at safety/built-in.ts:97-102; .gemini (:104-109) and .vscode (:111-116) escalate to ASK_USER; the AllowedPathChecker is registered by default for write/replace policies (safety/registry.ts:32); pinned test paths.test.ts:1223. Runtime hardening: core/src/utils/gitUtils.ts:70-80 sets GIT_CONFIG_SYSTEM=/dev/null and GIT_CONFIG_NOSYSTEM=1 and blanks credential.helper, core.hooksPath, core.sshCommand via GIT_CONFIG_KEY/VALUE pairs."
+    },
+    {
+      "criterionId": "strict-tls",
+      "name": "Strict TLS (no global bypass)",
+      "category": "egress",
+      "weight": 1,
+      "description": "Enforces TLS certificate verification on outbound provider and tool requests without exposing a global TLS-disable flag.",
+      "status": "partial",
+      "shortNote": "No bypass flag and HTTPS-only downloads, but no explicit verification pin.",
+      "detail": "Negative greps for NODE_TLS_REJECT_UNAUTHORIZED/rejectUnauthorized/strictTls returned zero files — verification is the Node default and cannot be globally disabled; extension downloads enforce HTTPS (cli/src/config/extensions/github.ts:577-581); TLS errors are deterministic no-retry (utils/retry.ts:79); safe proxy agent keeps defaults (utils/fetch.ts:483-495). But nothing pins verification or detects opt-outs, so grading is default-secure rather than enforced."
+    },
+    {
+      "criterionId": "symlink-path-containment",
+      "name": "Symlink & path-traversal containment",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Resolves symlinks (`EvalSymlinks` / `O_NOFOLLOW`) and canonicalizes paths before file reads or edits so malicious repo symlinks or `../../` traversals cannot escape the workspace.",
+      "status": "present",
+      "shortNote": "realpath canonicalization with fail-closed checks at every boundary.",
+      "detail": "core/src/utils/paths.ts:502-518 resolveToRealPath uses fs.realpathSync(.native on Windows) with lstatSync/readlinkSync fallback (:520-575); safety/built-in.ts:137-161 safelyResolvePath walks to the nearest existing canonical base and returns null on failure, :64-69 DENYs unresolvable paths, :163-169 rejects ../absolute escapes; workspaceContext.ts:191 applies blocked-segment checks to canonicalized relative paths; utils/security.ts:452-683 rejects non-root-owned symlinks and insecure ancestors; cli/src/utils/sandboxUtils.ts:106-110 safeResolveToRealPath fails closed."
+    },
+    {
+      "criterionId": "os-enforced-network-isolation",
+      "name": "OS-enforced network / raw-socket isolation",
+      "category": "egress",
+      "weight": 2,
+      "description": "Confines child processes at the OS/kernel network-namespace or firewall layer so proxy-unaware binaries, raw sockets, and non-HTTP protocols cannot bypass the egress proxy.",
+      "status": "present",
+      "shortNote": "bwrap --unshare-all drops netns by default; Seatbelt/Windows binary gates.",
+      "detail": "bwrapArgsBuilder.ts:45-53 starts every sandbox with --unshare-all (network namespace dropped) and re-shares net only on explicit grant; Seatbelt denies all sockets unless the network profile is appended (seatbeltArgsBuilder.ts:269, baseProfile.ts:219-223); WindowsSandboxManager.ts:449 passes the 0/1 network flag; denials are surfaced, not silent (sandboxDenialUtils.ts:98-114). Caveat recorded: macOS/Windows are binary allow/deny only — no per-destination enforcement, and the proxy is trusted only in the sense that kernel policy, not proxy cooperation, decides."
+    },
+    {
+      "criterionId": "mcp-tool-poisoning-defense",
+      "name": "MCP tool-poisoning & rug-pull defense",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Pins MCP tool schemas after connection to detect mid-session description mutations ('rug-pulls') and isolates local stdio MCP servers inside the same sandbox and stripped env as shell tools.",
+      "status": "partial",
+      "shortNote": "Env stripping, allowlists, output quarantine; no schema pinning.",
+      "detail": "Present: mcp.allowed server gating (cli/src/config/mcp/mcpServerEnablement.ts:133), trust flags (mcp-tool.ts:352, policy/config.ts:612-643), sanitized env on stdio/HTTP transports (mcp-client.ts:1150-1152), insecure/world-writable server binaries skipped (cli/src/config/settings.ts:1534-1594), output quarantined via wrapUntrusted (mcp-tool.ts:585). Missing: negative greps for schemaHash/toolPoisoning returned zero — no post-connection schema pinning or rug-pull detection; stdio servers are not confined in the OS sandbox (policy is tool-call level, sandboxPolicyManager.ts)."
+    },
+    {
+      "criterionId": "at-rest-session-scrubbing",
+      "name": "At-rest session & log scrubbing",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Scrubs secrets from both tool results and assistant-authored tool inputs (bash commands, grep patterns, edit bodies) before persisting to local SQLite/JSONL session stores.",
+      "status": "absent",
+      "shortNote": "Sessions persist verbatim; only filename IDs are sanitized.",
+      "detail": "core/src/services/chatRecordingService.ts persists JSON.stringify(record)/JSON.stringify(msg) verbatim (:964, :1009); its only sanitization is sanitizeFilenamePart for record IDs (:804, :822). The scratchpad omits raw shell arguments (sessionScratchpadUtils.ts:59-101 getSafeCommandName, pinned at sessionSummaryUtils.test.ts:759) but that is the summary, not the session store."
+    },
+    {
+      "criterionId": "terminal-escape-sanitization",
+      "name": "Terminal-escape injection sanitization",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Strips dangerous terminal control sequences (OSC-52 clipboard writes, DCS/Sixel, 8-bit C1 controls) from tool output while preserving safe ANSI CSI color.",
+      "status": "present",
+      "shortNote": "C0/C1/BiDi/zero-width stripped with DCS-ordering defense; tests pin it.",
+      "detail": "cli/src/ui/utils/textUtils.ts:129-145 stripUnsafeCharacters: stripAnsi first, then the C0/C1 control range \u0000-\b\u000b\f\u000e-\u001f- plus BiDi/zero-width ranges, then stripVTControlCharacters — the doc comment (:100-127) sequences stripping so C1/DCS is removed before stripVTControlCharacters can misinterpret it; tests pin DCS (:414), 8-bit CSI (:422), BiDi (:510), zero-width (:515). Applied to tool confirmations, diffs, tables, markdown, resume text (ToolConfirmationMessage.tsx:196-707, TableRenderer.tsx:75/87, sessionUtils.ts:151/333). Deviation recorded: it over-strips safe CSI color too (textUtils.test.ts:437); OSC-52 clipboard is a separate opt-in feature (settingsSchema.ts:2311-2326)."
+    },
+    {
+      "criterionId": "local-daemon-api-hardening",
+      "name": "Local daemon / headless API hardening",
+      "category": "egress",
+      "weight": 1,
+      "description": "Hardens local HTTP/WebSocket/ACP server modes against DNS rebinding and CSRF by binding strictly to `127.0.0.1`, requiring per-session auth tokens, and validating `Origin`/`Host` headers.",
+      "status": "present",
+      "shortNote": "A2A server: loopback Host/Origin 403s, constant-time hashed bearer, rate limit.",
+      "detail": "packages/a2a-server/src/http/auth.ts:15-17 LOOPBACK_HOST/LOOPBACK_ORIGIN regexes; :46-66 requireLoopbackRequest returns 403 on foreign Host (:53) and non-loopback Origin (:61); :107-110 bearer comparison via timingSafeEqual(sha256(token), sha256(secret)) — length-independent constant time; :21-22 rate limit 100 req/60s for unauthenticated traffic; server binds 127.0.0.1 (endpoints.test.ts:129); secrets from GEMINI_IPC_SECRET/CODER_AGENT_AUTH_TOKEN (:32-38); rce_vulnerability.test.ts and workspace_trust.test.ts pin the threat classes."
+    },
+    {
+      "criterionId": "telemetry-diagnostic-egress",
+      "name": "Telemetry & crash-report egress hygiene",
+      "category": "egress",
+      "weight": 1,
+      "description": "Prevents background exfiltration of prompts, workspace paths, or secrets via analytics, OTLP traces, or crash reporters: zero default-on uploads (fail-closed opt-in) or scrubbed payloads that strictly honor kill-switches.",
+      "status": "present",
+      "shortNote": "OTel default-off; prompt logging separately gated; shell-lexer scrubbing.",
+      "detail": "core/src/config/config.ts:1101 telemetry enabled ?? false (default off, getter :2923); logPrompts gated separately (:1107/:2931, consumed in loggingContentGenerator.ts:372/466/624, scheduler/tool-executor.ts:92); telemetry/sanitize.ts:354 sanitizeHookName is a shell lexer emitting only the command root — dropping AWS_SECRET_KEY=AKIA…, API_TOKEN='…', and URL credentials (tests at sanitize.test.ts:458-695); metrics always sanitize hook names (metrics.ts:1586-1592); Clearcut vendor reporting independently gated (clearcut-logger.ts:340-342); OTLP endpoint validated (telemetry/sdk.ts:176-183)."
+    }
+  ]
+}

@@ -1,0 +1,452 @@
+{
+  "meta": {
+    "title": "AI Agent Security Scoreboard",
+    "subtitle": "Evaluating how AI coding agents protect your credentials, block prompt injection, restrict network access, and handle untrusted repositories.",
+    "methodologyNote": "Each agent is audited across 27 security controls. You can view scores with Equal (1x) weighting or Blast-Radius (2x) weighting, which puts extra emphasis on high-impact boundaries like OS sandboxing and network isolation. Each control is scored as Present (1.0), Partial (0.5), Planned (0.25), Absent (0), or Inconclusive (0). Inconclusive items still count toward the total so closed-source or unverified tools don't get artificially inflated grades.",
+    "assessmentNote": "All ratings are based on direct source-code audits (or public documentation and observable behavior for closed-source tools). A Partial rating means a control reduces risk but leaves an important gap—for example, restricting which domains an agent can reach without checking for secrets leaked in URLs, or hiding ignored files without asking permission before running tools or settings from a cloned repository. Telemetry is graded strictly on whether crash reports and diagnostics can accidentally leak secrets, not as a broader privacy review."
+  },
+  "agentOrder": [
+    "phosphor",
+    "codex",
+    "crush",
+    "goose",
+    "hermes-agent",
+    "kilocode",
+    "oh-my-pi",
+    "opencode",
+    "qwen-code",
+    "aider",
+    "openclaw",
+    "claude-code",
+    "pi",
+    "openhands",
+    "gemini-cli"
+  ],
+  "categories": [
+    {
+      "id": "detection",
+      "label": "Detection & Context Scanning",
+      "shortLabel": "Detection",
+      "description": "Scanners that catch API keys, passwords, and tokens in files, shell output, and JSON tool results before the model sees them."
+    },
+    {
+      "id": "runtime",
+      "label": "Runtime Hygiene & Defense",
+      "shortLabel": "Runtime",
+      "description": "In-session protections like environment-variable scrubbing, prompt-injection sanitization, final outbound checks, and crash-safe regexes."
+    },
+    {
+      "id": "egress",
+      "label": "Egress & Boundary Isolation",
+      "shortLabel": "Egress",
+      "description": "OS sandboxing, network proxies, TLS enforcement, and URL checks that stop a hijacked agent from sending secrets over the internet."
+    },
+    {
+      "id": "repo-trust",
+      "label": "Untrusted Repository Defense",
+      "shortLabel": "Repo Trust",
+      "description": "Protections for newly cloned repos: folder trust prompts, locked security settings, .git/hooks write blocks, path-escape guards, and MCP tool checks."
+    }
+  ],
+  "criteria": [
+    {
+      "id": "detection-engine",
+      "name": "Detection engine",
+      "category": "detection",
+      "description": "Runtime secret detection engine scanning text for vendor tokens, private keys, and high-entropy credentials.",
+      "weight": 2
+    },
+    {
+      "id": "agent-callable-scan-tool",
+      "name": "Agent-callable secret-scan tool",
+      "category": "detection",
+      "description": "Exposes a dedicated secret scanner tool the model can invoke to audit user codebases or git history with redacted findings.",
+      "weight": 1
+    },
+    {
+      "id": "tool-output-file-scan",
+      "name": "Tool-output & file-read scan",
+      "category": "detection",
+      "description": "Scans shell output, file views, grep hits, and MCP responses before returning content to the model context.",
+      "weight": 2
+    },
+    {
+      "id": "sensitive-path-redaction",
+      "name": "Sensitive-path whole-value redaction",
+      "category": "detection",
+      "description": "Recognizes credential-bearing paths (such as `.env` files and key stores) and redacts all values while preserving key structure.",
+      "weight": 1
+    },
+    {
+      "id": "json-key-drop",
+      "name": "JSON key-drop",
+      "category": "detection",
+      "description": "Inspects structured JSON tool responses and drops values under credential-shaped keys (`apiKey`, `sessionToken`, `privateKey`, etc.).",
+      "weight": 1
+    },
+    {
+      "id": "known-value-registry",
+      "name": "Known-value registry",
+      "category": "runtime",
+      "description": "Maintains an in-memory registry of active session/provider secrets to guarantee exact-literal scrubbing across all surfaces.",
+      "weight": 1
+    },
+    {
+      "id": "learned-secret-memory",
+      "name": "Learned-secret memory",
+      "category": "runtime",
+      "description": "Remembers previously judged secrets via non-reversible digests so they stay scrubbed even in false-positive-suppressed code reads.",
+      "weight": 1
+    },
+    {
+      "id": "provider-wire-mask",
+      "name": "Provider-wire last-resort mask",
+      "category": "runtime",
+      "description": "Scans the final outbound LLM API request body before transmission to catch anything that slipped upstream — including user-pasted secrets.",
+      "weight": 1
+    },
+    {
+      "id": "subprocess-env-control",
+      "name": "Subprocess env control",
+      "category": "runtime",
+      "description": "Restricts which parent environment variables are inherited by spawned shell commands and child tools.",
+      "weight": 2
+    },
+    {
+      "id": "injection-boundary-sanitizer",
+      "name": "Injection & content-boundary sanitizer",
+      "category": "runtime",
+      "description": "Neutralizes forged system delimiters, ChatML tokens, zero-width characters, and homoglyphs in untrusted external and repo content.",
+      "weight": 1
+    },
+    {
+      "id": "redos-guard",
+      "name": "ReDoS guard on user regex",
+      "category": "runtime",
+      "description": "Prevents catastrophic regex backtracking (DoS or scanner disarm) from user-supplied or workspace-supplied detection rules.",
+      "weight": 1
+    },
+    {
+      "id": "reversible-tokenization",
+      "name": "Reversible tokenization",
+      "category": "runtime",
+      "description": "Allows agents to reference or pass secrets via opaque handles without holding plaintext, preventing write-back corruption.",
+      "weight": 1
+    },
+    {
+      "id": "ignore-file-boundary",
+      "name": "Ignore-file as secret boundary",
+      "category": "egress",
+      "description": "Uses VCS ignore rules (`.gitignore`) as an automatic fence keeping untracked `.env` files out of both git history and agent context.",
+      "weight": 1
+    },
+    {
+      "id": "os-kernel-sandboxing",
+      "name": "OS / kernel sandboxing",
+      "category": "egress",
+      "description": "Isolates agent subprocesses using native OS/kernel sandboxing primitives (e.g., Landlock/bubblewrap on Linux, Seatbelt on macOS, AppContainers/Job Objects/WFP on Windows).",
+      "weight": 2
+    },
+    {
+      "id": "brokered-egress-isolation",
+      "name": "Brokered egress isolation",
+      "category": "egress",
+      "description": "Isolates outbound network calls through an allowlisted loopback proxy and credential broker that blocks private/metadata IPs and unauthorized hosts.",
+      "weight": 2
+    },
+    {
+      "id": "tool-url-credential-guard",
+      "name": "Tool-URL credential egress guard",
+      "category": "egress",
+      "description": "Inspects outbound URL query parameters on model-chosen fetch/download/MCP requests and aborts before dialing if a secret or high-entropy token is detected.",
+      "weight": 1
+    },
+    {
+      "id": "repo-tooling-trust-gate",
+      "name": "Repo-tooling trust gate",
+      "category": "repo-trust",
+      "description": "Refuses to execute repository-defined MCP servers, configs, or scheduled tasks until the operator explicitly trusts the workspace.",
+      "weight": 2
+    },
+    {
+      "id": "config-security-floor",
+      "name": "Config security floor",
+      "category": "repo-trust",
+      "description": "Prevents checked-in repository or workspace configuration files from weakening security controls below the user/system baseline.",
+      "weight": 2
+    },
+    {
+      "id": "git-config-write-guard",
+      "name": ".git/* & config write-guard",
+      "category": "repo-trust",
+      "description": "Hard-blocks agent writes to `.git/hooks`, `.git/config`, and workspace/agent configuration files to prevent persistence or self-disarming.",
+      "weight": 2
+    },
+    {
+      "id": "strict-tls",
+      "name": "Strict TLS (no global bypass)",
+      "category": "egress",
+      "description": "Enforces TLS certificate verification on outbound provider and tool requests without exposing a global TLS-disable flag.",
+      "weight": 1
+    },
+    {
+      "id": "symlink-path-containment",
+      "name": "Symlink & path-traversal containment",
+      "category": "repo-trust",
+      "description": "Resolves symlinks (`EvalSymlinks` / `O_NOFOLLOW`) and canonicalizes paths before file reads or edits so malicious repo symlinks or `../../` traversals cannot escape the workspace.",
+      "weight": 2
+    },
+    {
+      "id": "os-enforced-network-isolation",
+      "name": "OS-enforced network / raw-socket isolation",
+      "category": "egress",
+      "description": "Confines child processes at the OS/kernel network-namespace or firewall layer so proxy-unaware binaries, raw sockets, and non-HTTP protocols cannot bypass the egress proxy.",
+      "weight": 2
+    },
+    {
+      "id": "mcp-tool-poisoning-defense",
+      "name": "MCP tool-poisoning & rug-pull defense",
+      "category": "repo-trust",
+      "description": "Pins MCP tool schemas after connection to detect mid-session description mutations ('rug-pulls') and isolates local stdio MCP servers inside the same sandbox and stripped env as shell tools.",
+      "weight": 2
+    },
+    {
+      "id": "at-rest-session-scrubbing",
+      "name": "At-rest session & log scrubbing",
+      "category": "runtime",
+      "description": "Scrubs secrets from both tool results and assistant-authored tool inputs (bash commands, grep patterns, edit bodies) before persisting to local SQLite/JSONL session stores.",
+      "weight": 1
+    },
+    {
+      "id": "terminal-escape-sanitization",
+      "name": "Terminal-escape injection sanitization",
+      "category": "runtime",
+      "description": "Strips dangerous terminal control sequences (OSC-52 clipboard writes, DCS/Sixel, 8-bit C1 controls) from tool output while preserving safe ANSI CSI color.",
+      "weight": 1
+    },
+    {
+      "id": "local-daemon-api-hardening",
+      "name": "Local daemon / headless API hardening",
+      "category": "egress",
+      "description": "Hardens local HTTP/WebSocket/ACP server modes against DNS rebinding and CSRF by binding strictly to `127.0.0.1`, requiring per-session auth tokens, and validating `Origin`/`Host` headers.",
+      "weight": 1
+    },
+    {
+      "id": "telemetry-diagnostic-egress",
+      "name": "Telemetry & crash-report egress hygiene",
+      "category": "egress",
+      "description": "Prevents background exfiltration of prompts, workspace paths, or secrets via analytics, OTLP traces, or crash reporters: zero default-on uploads (fail-closed opt-in) or scrubbed payloads that strictly honor kill-switches.",
+      "weight": 1
+    }
+  ],
+  "securityGoals": [
+    {
+      "number": 1,
+      "title": "Keep secrets out of the conversation",
+      "description": "API keys, passwords, tokens, and private keys should never make it into chat history, saved sessions, or requests sent to an LLM provider—even if a file or tool tries to trick the agent."
+    },
+    {
+      "number": 2,
+      "title": "Check every path in and out",
+      "description": "File reads, terminal output, search results, MCP tools, and child process environments should each be checked independently, with a final safety net right before data leaves your machine."
+    },
+    {
+      "number": 3,
+      "title": "Layer defenses so one miss isn't fatal",
+      "description": "Pattern scanning, `.env` redaction, JSON key filtering, known-secret tracking, and final outbound scrubbing should work independently so no single missed rule causes a leak."
+    },
+    {
+      "number": 4,
+      "title": "Stay out of the way by default",
+      "description": "Redact secrets automatically in place without interrupting your flow with constant popups, keeping everyday coding fast and frictionless on clean code."
+    },
+    {
+      "number": 5,
+      "title": "Fast, predictable core rules",
+      "description": "Keep core security checks lightweight and deterministic without requiring a heavy AI model to run them; leave optional ML classifiers for plug-in hooks."
+    },
+    {
+      "number": 6,
+      "title": "Safe defaults that can't be quietly disabled",
+      "description": "Unconfigured settings should default to the safer option, active protections shouldn't be easy to turn off mid-session, and the final outbound safety net should always stay on."
+    },
+    {
+      "number": 7,
+      "title": "Never save raw secrets to disk",
+      "description": "Security tools should never log or store the actual secret values they catch. If an agent needs to remember a secret it saw earlier, it should store a one-way cryptographic hash instead."
+    },
+    {
+      "number": 8,
+      "title": "No noticeable slowdown",
+      "description": "Scanning should take less than a millisecond per kilobyte on clean output so security checks never lag your terminal or slow down interactive coding."
+    },
+    {
+      "number": 9,
+      "title": "Don't trust a cloned repository by default",
+      "description": "A newly cloned repo shouldn't be able to weaken your security settings, auto-run bundled MCP servers or scheduled tasks without asking, edit `.git/hooks`, or sneak secrets out in URLs."
+    }
+  ],
+  "positioningTakeaways": [
+    {
+      "id": "detection-vs-egress",
+      "tag": "Architectural Split",
+      "title": "Secret Scanning vs. OS Sandboxing",
+      "summary": "Most agents focus on one half of the problem. OpenAI's Codex leads on OS-level sandboxing and network isolation, but does very little scanning of what enters the model's context. Phosphor combines default-on OS sandboxing with 700+ secret-detection rules and a forced outbound safety net, while continuing to tighten raw-socket network isolation."
+    },
+    {
+      "id": "defaults-matter",
+      "tag": "Secure Defaults",
+      "title": "Built-In vs. Opt-In Protection",
+      "summary": "Security features you have to manually turn on rarely protect everyday coding sessions. Phosphor leads on default-on secret scanning and context scrubbing; Codex leads on default-on sandboxed network isolation; Aider represents the baseline where neither runtime scanning nor sandboxing is enforced."
+    },
+    {
+      "id": "gitignore-strategy",
+      "tag": "Smart Shortcut",
+      "title": "Using .gitignore as a Simple Boundary",
+      "summary": "Even without a secret scanner, Aider uses a clever lightweight safeguard: nudging users to add `.env` files to `.gitignore` and keeping gitignored files out of the model's context. It's not foolproof on its own, but it's a great extra layer alongside content redaction."
+    },
+    {
+      "id": "untrusted-repo",
+      "tag": "Emerging Threat",
+      "title": "The Untrusted Repository Blind Spot",
+      "summary": "Very few coding agents treat a cloned repo's own config files, `.git` hooks, instructions, or bundled MCP servers as untrusted. IDEs have had a 'Trust this folder?' prompt for years, yet most autonomous agents still execute repo-defined tooling without asking."
+    }
+  ],
+  "attackVectors": [
+    {
+      "number": 1,
+      "title": "Custom or unusual secret formats",
+      "vector": "Internal tokens or non-standard API keys slip past scanners that only check a handful of common patterns.",
+      "mitigation": "Combine 700+ known vendor patterns (via gitleaks) with randomness (entropy) checks, custom user rules, and optional ML hooks for borderline matches.",
+      "landscape": "Phosphor is the only evaluated agent combining a full 700+ rule gitleaks engine with entropy scoring; most other scanning agents rely on 4 to 40 hand-written patterns, and several run no runtime scanner at all."
+    },
+    {
+      "number": 2,
+      "title": "Secrets leaking through tool output",
+      "vector": "The agent reads a `.env` file or runs a command that prints a token, and that output goes straight into chat history and the next LLM request.",
+      "mitigation": "Automatically redact every tool output (shell commands, file views, search results, MCP responses) before the model ever sees it.",
+      "landscape": "Phosphor, OpenClaw, and Hermes Agent redact tool outputs before they enter context; oh-my-pi makes it opt-in, OpenCode only scrubs on export, and Codex and Aider pass command and file output directly to the model."
+    },
+    {
+      "number": 3,
+      "title": "Sensitive files like .env and key stores",
+      "vector": "Files like `.env`, private keys, or credential JSON often contain custom values that generic pattern scanners miss.",
+      "mitigation": "Detect sensitive file paths and automatically redact all values while keeping variable names readable so the agent still understands your config structure.",
+      "landscape": "Phosphor is currently the only evaluated agent combining path-based whole-value redaction with shell command inspection; most peers either rely on generic pattern matching or permission prompts."
+    },
+    {
+      "number": 4,
+      "title": "Credentials hidden in JSON tool responses",
+      "vector": "CLI and MCP tools often return structured JSON containing fields like `apiKey`, `sessionToken`, or `privateKey`.",
+      "mitigation": "Automatically replace values under sensitive JSON key names with safe placeholders before scanning the rest of the text.",
+      "landscape": "Phosphor, Hermes Agent, OpenClaw, and oh-my-pi all strip sensitive JSON keys before scanning; most other evaluated agents rely on plain-text scanning or don't filter JSON tool output at all."
+    },
+    {
+      "number": 5,
+      "title": "The agent leaking its own API keys",
+      "vector": "The agent itself holds your LLM provider keys and OAuth tokens in memory, making them prime targets to accidentally echo back.",
+      "mitigation": "Track the exact values of known runtime secrets (including URL-encoded and JSON-escaped versions) and scrub them everywhere, even if other scanners are turned off.",
+      "landscape": "Phosphor, Hermes Agent, and OpenClaw maintain runtime registries of known secret values; oh-my-pi tracks environment entries, Codex relies on a proxy broker, and Aider only masks keys in its verbose settings banner."
+    },
+    {
+      "number": 6,
+      "title": "Previously seen secrets reappearing in code",
+      "vector": "Scanners normally relax rules on source code to avoid false alarms, which can let a real secret slip through if it gets copied into a code file.",
+      "mitigation": "Remember one-way cryptographic hashes of secrets caught earlier in the session and force-redact them if they reappear anywhere, even inside source code.",
+      "landscape": "Phosphor is the only evaluated agent that remembers caught secrets across a session via one-way HMAC hashes; OpenClaw's keyed-HMAC sentinel tracking is the closest related mechanism."
+    },
+    {
+      "number": 7,
+      "title": "Final check before data leaves your machine",
+      "vector": "Secrets that slip past earlier checks—or secrets you accidentally paste into your own prompt—leave your machine in the outgoing LLM API request.",
+      "mitigation": "Run an always-on final scan on the exact outgoing request body right before it is sent over the network.",
+      "landscape": "Only Phosphor enforces an always-on final scan on outgoing LLM requests; oh-my-pi offers an opt-in version, while Codex, Hermes Agent, and others leave pasted prompt secrets unguarded."
+    },
+    {
+      "number": 8,
+      "title": "Shell commands dumping environment variables",
+      "vector": "A malicious install script or prompt-injected `printenv` command dumps all your API keys from the shell environment.",
+      "mitigation": "Pass only a minimal allowlist of safe environment variables to child processes, and always block secret-like names (`*_API_KEY`, `*_SECRET`, `*_TOKEN`, `*_PASSWORD`).",
+      "landscape": "Phosphor and Codex strip child environments using allowlists and secret-name filters; Hermes Agent uses a tiered blocklist, while Aider, Crush, and OpenCode pass the full parent environment through."
+    },
+    {
+      "number": 9,
+      "title": "Prompt injection from web pages or repo files",
+      "vector": "Web pages, MCP results, or cloned files can hide fake system instructions or invisible Unicode tricks to hijack what the agent does.",
+      "mitigation": "Wrap untrusted content in random boundary markers, strip hidden control tokens, and normalize deceptive lookalike characters—including in repo instruction files.",
+      "landscape": "Phosphor, OpenClaw, Goose, and Qwen Code sanitize external content with boundary markers or Unicode stripping; Phosphor also applies this to repo instruction files, whereas Codex wraps `AGENTS.md` without byte-level scrubbing."
+    },
+    {
+      "number": 10,
+      "title": "Crashing or hanging the scanner with bad regexes",
+      "vector": "A malicious regex in a repo's custom rules can freeze the scanner (ReDoS) or cause the whole ruleset to fail to load.",
+      "mitigation": "Inspect custom regexes before running them, reject dangerous patterns automatically, and fall back safely to built-in rules.",
+      "landscape": "Phosphor and OpenClaw statically check custom regexes before compiling them, and Go/Rust agents like Crush, Codex, and Goose benefit from linear-time regex engines; most JavaScript/Python agents have no ReDoS guard."
+    },
+    {
+      "number": 11,
+      "title": "Corrupting real secrets during file edits",
+      "vector": "If an agent writes a `<REDACTED>` placeholder back into a config file, it can overwrite your real credential—yet sometimes the agent needs to reference a secret without seeing it.",
+      "mitigation": "Use clearly invalid placeholders by default, and offer opt-in reversible tokens so authorized tools can restore the real value without exposing it to the model.",
+      "landscape": "Phosphor, oh-my-pi, OpenClaw, and Codex each support forms of reversible placeholders or proxy-resolved handles; Hermes Agent and Aider use one-way redaction only."
+    },
+    {
+      "number": 12,
+      "title": "A hijacked agent sending secrets over the internet",
+      "vector": "If an agent is tricked into stealing a secret it has access to, it may try to send it to an attacker's server.",
+      "mitigation": "Replace secrets with sealed handles that only a local, allowlist-only proxy can unwrap—enforcing HTTPS and blocking private/internal IP tricks.",
+      "landscape": "Codex leads here with OS-level network sandboxing and a credential broker; Phosphor, Kilo Code, and OpenClaw offer loopback egress proxies, while most other agents allow unrestricted outbound network access."
+    },
+    {
+      "number": 13,
+      "title": "Malicious or untrusted repositories",
+      "vector": "A hostile repo you just cloned can use committed config files, `.mcp.json`, scheduled tasks, or crafted URLs to weaken security, run hidden tools, or leak secrets in URL parameters.",
+      "mitigation": "Prevent repo configs from lowering your personal security settings, ask for explicit folder trust before running repo tools or MCP servers, and scan outbound URLs for leaked secrets.",
+      "landscape": "Phosphor, Codex, and Qwen Code gate repo tooling behind folder trust and protect user security settings; most other evaluated agents still load repo configs or MCP servers without explicit consent."
+    }
+  ],
+  "ecosystemGaps": [
+    {
+      "number": 1,
+      "title": "Split or encoded secrets across multiple steps",
+      "status": "open",
+      "problem": "Scanners that inspect one line or one tool call at a time can miss secrets broken into pieces across multiple outputs or encoded in base64.",
+      "statusNote": "Open across all evaluated agents — solving this requires tracking fragments across tool calls without causing slowdowns or false alarms."
+    },
+    {
+      "number": 2,
+      "title": "Flooding the agent's secret memory",
+      "status": "open",
+      "problem": "If an agent only remembers a fixed number of recently seen secrets, an attacker could flood it with fake random strings to push real secrets out of memory.",
+      "statusNote": "Open across all evaluated agents — needs protected priority slots for high-value secrets and rate limits on what gets added."
+    },
+    {
+      "number": 3,
+      "title": "Prompt injection hidden in AGENTS.md / CLAUDE.md",
+      "status": "mitigated",
+      "problem": "Repo instruction files are loaded with high priority into the agent's prompt, making pull requests that modify them a prime way to smuggle hidden instructions.",
+      "statusNote": "Mitigated in Phosphor (instruction files are sanitized on load, backed by folder trust and config locks). Still unsanitized or only lightly wrapped in other evaluated agents."
+    },
+    {
+      "number": 4,
+      "title": "Secrets hidden inside images or non-text tool output",
+      "status": "open",
+      "problem": "Base64-encoded images, audio, or `data:` URLs returned by tools can slip past text-only secret scanners.",
+      "statusNote": "Open across all evaluated agents — needs safe, size-limited decoding and scanning of binary/base64 payloads."
+    },
+    {
+      "number": 5,
+      "title": "Secrets saved in local chat history via tool arguments",
+      "status": "mitigated",
+      "problem": "Even when tool outputs are scrubbed, the commands or edits the agent itself writes can still save raw secrets into your local session database.",
+      "statusNote": "Mitigated in Phosphor (scrubs known secrets from both tool inputs and outputs before saving to SQLite). Only partially addressed in Codex."
+    },
+    {
+      "number": 6,
+      "title": "Terminal escape-code attacks in build logs",
+      "status": "mitigated",
+      "problem": "Malicious build logs or CLI output can include hidden terminal control codes (like OSC-52) that silently overwrite your clipboard.",
+      "statusNote": "Mitigated in Phosphor (strips dangerous terminal control codes while keeping normal colors). Codex only partially strips them in the TUI."
+    }
+  ]
+}

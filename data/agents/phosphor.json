@@ -1,0 +1,297 @@
+{
+  "_instructions": {
+    "allowedStatuses": ["present", "partial", "planned", "absent", "unknown"],
+    "statusWeights": {
+      "present": 1,
+      "partial": 0.5,
+      "planned": 0.25,
+      "absent": 0,
+      "unknown": 0
+    },
+    "notes": "Fill out the agent block and each criterion entry below. Use `unknown` for anything not verifiable from source or public documentation."
+  },
+  "agent": {
+    "id": "phosphor",
+    "name": "Phosphor",
+    "shortName": "Phosphor",
+    "url": "https://github.com/hackafterdark/phosphor",
+    "stack": "Go (Crush fork) — Bubble Tea v2 TUI, fantasy provider layer, SQLite/sqlc",
+    "posture": "Layered secret defense plus kernel sandbox",
+    "summary": "Phosphor stacks seven complementary secret layers — gitleaks-based detection, sensitive-file whole-value redaction, JSON key-drop, a known-value registry, HMAC learned-secret memory, reversible tokenization, and a forced provider-wire mask — on top of a real kernel sandbox (Landlock+seccomp / Seatbelt / restricted token+Job Object) with kernel-enforced proxy-only egress and a deny-by-default loopback broker. Malicious-repo defenses are strong: workspace trust gate, config security floors that refuse downgrades, hard write-fences on .git and agent config, and an AST-level ReDoS analyzer for user-supplied regexes. Residual gaps: gitignored files are still openable via view/bash (redaction, not exclusion, is the boundary), the local API has no bearer-auth layer, and path containment is resolve-then-check rather than O_NOFOLLOW at open.",
+    "lastReviewed": "2026-11-25",
+    "isReference": true,
+    "isClosedSource": false
+  },
+  "evaluations": [
+    {
+      "criterionId": "detection-engine",
+      "name": "Detection engine",
+      "category": "detection",
+      "weight": 2,
+      "description": "Runtime secret detection engine scanning text for vendor tokens, private keys, and high-entropy credentials.",
+      "status": "present",
+      "shortNote": "Gitleaks engine, 700+ RE2 rules, entropy scoring.",
+      "detail": "pkg/agent/tools/secrets.go:16 notes construction 'parses the embedded ruleset and compiles 700+ RE2 regexes plus an Aho-Corasick prefilter'; gitleaks v8.30.1 is integrated (pkg/agent/tools/secret_rules.go:125 gl.NewDetectorDefaultConfig, gcfg rules at :246,:307; go.mod:78). Custom rules carry Entropy float64 (secret_rules.go:33) and Keywords; Shannon entropy is explicit in the URL guard (pkg/security/urlguard/urlguard.go:51-55, minEntropy = 3.6, minDistinctChars = 12). A legacy 3-regex fallback exists only if gitleaks fails to init (secrets.go:112-130)."
+    },
+    {
+      "criterionId": "agent-callable-scan-tool",
+      "name": "Agent-callable secret-scan tool",
+      "category": "detection",
+      "weight": 1,
+      "description": "Exposes a dedicated secret scanner tool the model can invoke to audit user codebases or git history with redacted findings.",
+      "status": "present",
+      "shortNote": "scan_secrets tool with git-history mode and masked findings.",
+      "detail": "pkg/agent/tools/scan_secrets.go:22 defines const ScanSecretsToolName = 'scan_secrets'; ScanHistory mode (line 45, gated at :116) scans commit history bounded to 500 commits (line 40). Findings are masked (scanSecretsBullet = '••••••••', line 29) and secretFinding 'intentionally never carries the raw secret' (lines 54-56); .gitleaksignore is honored (line 446)."
+    },
+    {
+      "criterionId": "tool-output-file-scan",
+      "name": "Tool-output & file-read scan",
+      "category": "detection",
+      "weight": 2,
+      "description": "Scans shell output, file views, grep hits, and MCP responses before returning content to the model context.",
+      "status": "present",
+      "shortNote": "Single redactReadContent chokepoint across read paths.",
+      "detail": "content = redactReadContent(content, filePath, 'view', policy) at pkg/agent/tools/view.go:299; the chokepoint is pkg/agent/tools/sensitive_files.go:200 with per-tool entry redactSecretsForTool (pkg/agent/tools/secrets.go:152). The policy covers view, grep, bash, mcp, and job_output (pkg/agent/tools/redaction_policy.go:21-23). Control-token/terminal defang additionally runs on results via sanitizeToolResultContent (pkg/agent/sanitization.go:21-37)."
+    },
+    {
+      "criterionId": "sensitive-path-redaction",
+      "name": "Sensitive-path whole-value redaction",
+      "category": "detection",
+      "weight": 1,
+      "description": "Recognizes credential-bearing paths (such as `.env` files and key stores) and redacts all values while preserving key structure.",
+      "status": "present",
+      "shortNote": "Tiered sensitive-file classification, extend-only.",
+      "detail": "The pattern list includes .npmrc, .netrc, _netrc, .git-credentials, id_rsa/id_dsa/id_ecdsa/id_ed25519, *.pem, *.p12, *.pfx (pkg/config/config.go:1358,1365). Tiered classification (tierSensitive/tierTemplate/tierMixed) exempts .env.example-style templates from whole-value dropping but never from content detection (pkg/agent/tools/sensitive_files.go:59-93); operators may extend patterns but never subtract (lines 40-51)."
+    },
+    {
+      "criterionId": "json-key-drop",
+      "name": "JSON key-drop",
+      "category": "detection",
+      "weight": 1,
+      "description": "Inspects structured JSON tool responses and drops values under credential-shaped keys (`apiKey`, `sessionToken`, `privateKey`, etc.).",
+      "status": "present",
+      "shortNote": "Exact-key set plus suffix families, default on.",
+      "detail": "pkg/agent/tools/json_key_redact.go:35 defines const jsonKeySentinel = '<redacted:json:key>'; the exact-key set (secret, access_token, api_key, aws_secret_access_key, authorization, ...) is at lines 46-64 with suffix families _token/_secret/_password at 78-80. Gated on jsonKeyRedactionEnabled, default on (pkg/agent/tools/redaction_policy.go:48-52)."
+    },
+    {
+      "criterionId": "known-value-registry",
+      "name": "Known-value registry",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Maintains an in-memory registry of active session/provider secrets to guarantee exact-literal scrubbing across all surfaces.",
+      "status": "present",
+      "shortNote": "Process-global literal registry with O(n) scrubber.",
+      "detail": "pkg/secrets/registry.go:4-7 describes 'a process-global set of the exact secret strings this process loaded ... and an O(n) scrubber that removes those literal values from any text that flows through a redaction point (bash stdout, file reads, MCP results, the provider wire)'. Stores raw/URL-encoded/JSON-escaped forms (line 16); minSecretLen = 6 with a 512-entry FIFO bound (lines 35-39)."
+    },
+    {
+      "criterionId": "learned-secret-memory",
+      "name": "Learned-secret memory",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Remembers previously judged secrets via non-reversible digests so they stay scrubbed even in false-positive-suppressed code reads.",
+      "status": "present",
+      "shortNote": "HMAC-keyed digest set, plaintext never retained.",
+      "detail": "pkg/secrets/learned.go:29-31 defines LearnedSet as 'a set of keyed hashes (HMAC digests) of secret values this process has already seen and judged sensitive, with no plaintext of those values retained anywhere'; a fresh 32-byte random HMAC key per process (lines 60-68), minLearnLen = 8, 4096-entry FIFO bound (lines 24-25); hmac.New(sha256.New, key) at line 166."
+    },
+    {
+      "criterionId": "provider-wire-mask",
+      "name": "Provider-wire last-resort mask",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Scans the final outbound LLM API request body before transmission to catch anything that slipped upstream — including user-pasted secrets.",
+      "status": "present",
+      "shortNote": "Forced-on mask in PrepareStep before every provider request.",
+      "detail": "pkg/agent/outgoing_redact.go:16-26 runs in PrepareStep, 'the last hook fantasy calls before every provider HTTP request'; the secret pass is forced on by default (wire_secret_redaction_force) so it survives even a redact_outgoing_secrets opt-out. Keyword prefilter at lines 30-35, permissive PII gate at 44-64, and the rewrite targets a clone so the stored transcript is untouched (lines 22-23). Wired at pkg/agent/agent.go:2354-2362."
+    },
+    {
+      "criterionId": "subprocess-env-control",
+      "name": "Subprocess env control",
+      "category": "runtime",
+      "weight": 2,
+      "description": "Restricts which parent environment variables are inherited by spawned shell commands and child tools.",
+      "status": "present",
+      "shortNote": "Minimal allowlist plus proxy-credential scrubbing.",
+      "detail": "pkg/shell/env.go:21-51 defines safeDefaultEnvVars (PATH/HOME/locale/XDG/proxy only); filterEnv at line 91; scrubProxyCreds strips user:pass@ from proxy URLs (line 167); FilteredChildEnv at line 210. MCP stdio servers get the same treatment: cmd.Env = shell.FilteredChildEnv(envs) (pkg/agent/tools/mcp/init.go:525)."
+    },
+    {
+      "criterionId": "injection-boundary-sanitizer",
+      "name": "Injection & content-boundary sanitizer",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Neutralizes forged system delimiters, ChatML tokens, zero-width characters, and homoglyphs in untrusted external and repo content.",
+      "status": "present",
+      "shortNote": "Control-token defanger both directions; homoglyph folding on external content.",
+      "detail": "pkg/agent/tools/token_defang.go:48-49: DefangSpecialTokens neutralizes inference-engine control tokens so they cannot poison the LLM context or trigger vLLM stop sequences — the ChatML/call introducer tokens are rewritten to bracket notation, with a zero-width-space fallback for unknown introducers (lines 31-46). Applied to file reads, bash output, grep, MCP results, and user prompts (lines 52-54), and to all outgoing text via defangOutgoingMessages (pkg/agent/outgoing_redact.go:78-84). Homoglyph/zero-width folding is implemented separately in pkg/security/externalcontent/homoglyphs.go:62 (zero-width drop, lookalike angle-bracket/pipe substitution, fullwidth-ASCII fold) and applied via the externalcontent Sanitizer/Wrap on web fetch (fetch.go:217, web_fetch.go:578), web search (web_search.go:75), MCP results (mcp-tools.go:269), workspace context files (pkg/agent/prompt/prompt.go:356), and the memory vault (internal/memory/security.go:46), with random-ID boundary markers blocking fake end-marker escapes (boundary.go:12-16)."
+    },
+    {
+      "criterionId": "redos-guard",
+      "name": "ReDoS guard on user regex",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Prevents catastrophic regex backtracking (DoS or scanner disarm) from user-supplied or workspace-supplied detection rules.",
+      "status": "present",
+      "shortNote": "Static analyzer wired into hook matchers.",
+      "detail": "pkg/saferegex/saferegex.go:1-4: 'Package saferegex provides a static ReDoS analyzer for regex patterns that arrive from operator or workspace configuration: custom secret rules, hook matchers, and log filters.' Rejects nested unbounded quantifiers, ambiguous alternations, and oversized patterns (lines 17-32, bounds 44-55). Wired into hooks at pkg/hooks/runner.go:69-71 — rejected matchers skip the hook with a log line."
+    },
+    {
+      "criterionId": "reversible-tokenization",
+      "name": "Reversible tokenization",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Allows agents to reference or pass secrets via opaque handles without holding plaintext, preventing write-back corruption.",
+      "status": "present",
+      "shortNote": "<secret:kind:id> handles, TTL-bounded, fail-closed.",
+      "detail": "pkg/agent/tools/tokenstore.go:16-24: read-path redactors replace a detected credential with <secret:kind:id> and record the id-to-value mapping; 'The provider wire only ever sees the token, never the bytes.' Token pattern at line 47, Restore at line 120. In-process only, 30-minute TTL, 4096-entry bound, stale tokens fail closed (lines 26-29, 50-55); per-policy store so cross-workspace restore fails closed (pkg/agent/tools/redaction_policy.go:43-47); resolution restricted to trusted sensitive write targets (pkg/agent/tools/write.go:167)."
+    },
+    {
+      "criterionId": "ignore-file-boundary",
+      "name": "Ignore-file as secret boundary",
+      "category": "egress",
+      "weight": 1,
+      "description": "Uses VCS ignore rules (`.gitignore`) as an automatic fence keeping untracked `.env` files out of both git history and agent context.",
+      "status": "partial",
+      "shortNote": "Search tools fence; view/bash still open ignored files.",
+      "detail": "grep and glob are gitignore-aware (pkg/agent/tools/grep.go:253 ranges .gitignore/.phosphorignore; pkg/agent/tools/glob.go:125), and scan_secrets walks gitignore-aware while honoring .gitleaksignore (pkg/agent/tools/scan_secrets.go:442-475). But view and bash can still open .env or other ignored files directly — the boundary there is redaction, not exclusion, so the fence is incomplete."
+    },
+    {
+      "criterionId": "os-kernel-sandboxing",
+      "name": "OS / kernel sandboxing",
+      "category": "egress",
+      "weight": 2,
+      "description": "Isolates agent subprocesses using native OS/kernel sandboxing primitives (e.g., Landlock/bubblewrap on Linux, Seatbelt on macOS, AppContainers/Job Objects/WFP on Windows).",
+      "status": "present",
+      "shortNote": "Landlock+seccomp / Seatbelt / restricted token+Job Object.",
+      "detail": "pkg/sandbox/sandbox.go:2-3 declares the posture: 'using native OS primitives (Landlock+seccomp on Linux, Seatbelt on macOS, restricted tokens on Windows)'. Linux: landlock.V5.BestEffort().RestrictPaths (pkg/sandbox/enforce_linux.go:148) plus installSeccompDenylist (line 235). macOS: sandbox-exec with SBPL profile (pkg/sandbox/isolator_darwin.go:35,61; seatbelt_profile.go). Windows: CreateRestrictedToken (pkg/sandbox/isolator_windows.go:37) and JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (pkg/sandbox/contain_windows.go:61). Degradation is surfaced, not silent: SandboxDegradedWarning and strict-mode exec refusal (pkg/shell/sandbox.go:33-35,77-81)."
+    },
+    {
+      "criterionId": "brokered-egress-isolation",
+      "name": "Brokered egress isolation",
+      "category": "egress",
+      "weight": 2,
+      "description": "Isolates outbound network calls through an allowlisted loopback proxy and credential broker that blocks private/metadata IPs and unauthorized hosts.",
+      "status": "present",
+      "shortNote": "Loopback CONNECT proxy, deny-by-default, metadata IPs refused.",
+      "detail": "pkg/egress/proxy.go:18 runs 'a loopback HTTP/CONNECT proxy that enforces the policy', binding 127.0.0.1:0 (line 68). pkg/egress/policy.go: deny-by-default host allowlist (lines 19-22, denial at 131), HTTPS-only default (27-29), private/RFC1918/link-local/169.254.0.0/16 ranges refused (76-81, denial at 128 and post-resolution at 265), unresolvable sealed handles refused rather than forwarded (67-70), 8 MiB body cap (65). Subprocess routing via SubprocessProxyEnv (pkg/egress/broker.go:77); the argv-level twin denies 169.254.169.254 and metadata.google.internal (pkg/shell/network_policy.go:33-39)."
+    },
+    {
+      "criterionId": "tool-url-credential-guard",
+      "name": "Tool-URL credential egress guard",
+      "category": "egress",
+      "weight": 1,
+      "description": "Inspects outbound URL query parameters on model-chosen fetch/download/MCP requests and aborts before dialing if a secret or high-entropy token is detected.",
+      "status": "present",
+      "shortNote": "Hard pre-dial gate: registry + gitleaks + entropy.",
+      "detail": "pkg/security/urlguard/urlguard.go:6-25: 'The check runs on the raw target URL before a request is dialed ... It is a hard gate: on a hit the caller must abort the request.' Triple check — known-value registry, gitleaks rules, Shannon entropy (lines 9-21; minEntropy 3.6, minDistinctChars 12 at 51-55); the whole URL, not just the query, is scanned (line 118). Wired into fetch.go:87, web_fetch.go:562, download.go:91, and MCP HTTP transports (pkg/agent/tools/mcp/init.go:590)."
+    },
+    {
+      "criterionId": "repo-tooling-trust-gate",
+      "name": "Repo-tooling trust gate",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Refuses to execute repository-defined MCP servers, configs, or scheduled tasks until the operator explicitly trusts the workspace.",
+      "status": "present",
+      "shortNote": "Fail-closed trust prompt on repo tooling triggers.",
+      "detail": "pkg/config/trust.go:28-29: 'Declining — or running headless without an explicit --trust — makes Phosphor ignore the repo-local definitions and run with only the built-in native tools.' Triggers on .mcp.json, .phosphor/{mcp,config,settings}.json, and .phosphor/jobs (lines 36-47); the default prompt denies (fail-closed, line 70) and non-interactive untrusted runs log and skip (line 292). Companion guardrail: ValidateTrustedExtraRoots refuses filesystem/drive roots, sensitive dirs, workspace ancestors, and deny-list overlaps (pkg/config/trusted_roots.go:10-23)."
+    },
+    {
+      "criterionId": "config-security-floor",
+      "name": "Config security floor",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Prevents checked-in repository or workspace configuration files from weakening security controls below the user/system baseline.",
+      "status": "present",
+      "shortNote": "Extend-only floors; downgrades reverted with warning.",
+      "detail": "pkg/config/hardening.go:21-26: 'every security-relevant field may stay at or move more secure than the trusted baseline, but never less. When a workspace/project value tries to go below the floor it is reverted and a warning is logged.' Clamps wire-mask, sensitive-file, JSON-key, and learned-memory tri-state flags (lines 69-74); sensitive-file patterns enforced as extend-only superset (77-80). Invoked from load.go:110 and store.go:826 via hardenAgainstWorkspaceOverrides(cfg, trustedSecurityFloor(...)). disable_yolo pin respected at startup and in cron (pkg/permission/permission.go:364, internal/platform/cron/service.go:271-277)."
+    },
+    {
+      "criterionId": "git-config-write-guard",
+      "name": ".git/* & config write-guard",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Hard-blocks agent writes to `.git/hooks`, `.git/config`, and workspace/agent configuration files to prevent persistence or self-disarming.",
+      "status": "present",
+      "shortNote": "Tool-level fence plus symlink-resolved git guard.",
+      "detail": "pkg/agent/tools/config_guard.go:8-19: configWriteGuard is 'the tool-only write fence for workspace/project config files and repository metadata' — '.git content (hooks, config, refs) is executable by' the repo, so 'the agent may read .git but never write it'; every write tool (write/edit/multiedit/append/download) funnels through it (config_guard.go:25). internal/filepathext/gitguard.go resolves symlinks so a .git symlinked elsewhere is still caught (line 45)."
+    },
+    {
+      "criterionId": "strict-tls",
+      "name": "Strict TLS (no global bypass)",
+      "category": "egress",
+      "weight": 1,
+      "description": "Enforces TLS certificate verification on outbound provider and tool requests without exposing a global TLS-disable flag.",
+      "status": "present",
+      "shortNote": "No InsecureSkipVerify anywhere; HTTPS-only egress default.",
+      "detail": "Repo-wide grep for InsecureSkipVerify returns zero hits — no TLS-bypass flag exists. The egress broker additionally defaults HTTPSOnly on: 'Cleartext egress cannot carry a resolved secret safely' (pkg/egress/policy.go:27-29)."
+    },
+    {
+      "criterionId": "symlink-path-containment",
+      "name": "Symlink & path-traversal containment",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Resolves symlinks (`EvalSymlinks` / `O_NOFOLLOW`) and canonicalizes paths before file reads or edits so malicious repo symlinks or `../../` traversals cannot escape the workspace.",
+      "status": "present",
+      "shortNote": "Full-path symlink resolution plus dual-pass bash guard.",
+      "detail": "internal/filepathext/bounds.go:97-105 resolveSymlinks resolves every symlink component 'even when the final (or a trailing) component does not exist on disk', with Windows reparse-point/junction handling (137-139). Bash-side dual-pass confinement in internal/pathguard/pathguard.go:5-14 (static pre-expansion plus post-expansion argv check, '..'-segment detection at line 40). The panic-log mirror refuses planted symlink targets (internal/log/paniclog.go:41-46). Note: containment is resolve-then-check rather than O_NOFOLLOW at open."
+    },
+    {
+      "criterionId": "os-enforced-network-isolation",
+      "name": "OS-enforced network / raw-socket isolation",
+      "category": "egress",
+      "weight": 2,
+      "description": "Confines child processes at the OS/kernel network-namespace or firewall layer so proxy-unaware binaries, raw sockets, and non-HTTP protocols cannot bypass the egress proxy.",
+      "status": "present",
+      "shortNote": "ProxyOnly kernel tier; env proxy vars are UX, not enforcement.",
+      "detail": "pkg/shell/sandbox.go:60-67: 'ProxyOnly network tier: when the egress broker is routing subprocesses, the kernel policy makes it the only egress path (invariant 6). The proxy env injected into the child stays cooperative-client UX, never enforcement.' Seatbelt renders deny-network rules (pkg/sandbox/seatbelt_profile.go:38-43, with a fail-closed test for invalid ports); the Landlock proxy-only tier requires ABI v4 and fails Confine otherwise (pkg/sandbox/isolator_linux.go)."
+    },
+    {
+      "criterionId": "mcp-tool-poisoning-defense",
+      "name": "MCP tool-poisoning & rug-pull defense",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Pins MCP tool schemas after connection to detect mid-session description mutations ('rug-pulls') and isolates local stdio MCP servers inside the same sandbox and stripped env as shell tools.",
+      "status": "present",
+      "shortNote": "SHA-256 schema fingerprints verified per call.",
+      "detail": "pkg/agent/tools/tool_search.go:192 raises 'Tool %s changed since it was discovered by tool_search (schema drift). Run tool_search again to load the current schema before calling it.' A SHA-256 canonical fingerprint over name/description/parameters/required (lines 42-62) is verified per call via registry.Guard (line 306); per-server identity defeats wrapped-name ambiguity (64-72). Stdio servers run in the stripped env (pkg/agent/tools/mcp/init.go:525). Memory-vault poisoning is fenced separately by vaultWriteGuard (pkg/agent/tools/vaultguard.go:8-22)."
+    },
+    {
+      "criterionId": "at-rest-session-scrubbing",
+      "name": "At-rest session & log scrubbing",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Scrubs secrets from both tool results and assistant-authored tool inputs (bash commands, grep patterns, edit bodies) before persisting to local SQLite/JSONL session stores.",
+      "status": "present",
+      "shortNote": "Scrub on persist for both inputs and content.",
+      "detail": "pkg/message/message.go:613,616 apply p.Input = secrets.Scrub(p.Input) and p.Content = secrets.Scrub(p.Content) on the way to disk. Test-pinned behavior: 'The SQLite copy ... is scrubbed of the exact values this process registered as credentials, while the caller's in-memory parts are left byte-for-byte intact' (pkg/message/marshal_scrub_test.go:11-15). Scope note: persist-time scrub covers registry literals; gitleaks-shaped unknown values are handled upstream on the read/wire path."
+    },
+    {
+      "criterionId": "terminal-escape-sanitization",
+      "name": "Terminal-escape injection sanitization",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Strips dangerous terminal control sequences (OSC-52 clipboard writes, DCS/Sixel, 8-bit C1 controls) from tool output while preserving safe ANSI CSI color.",
+      "status": "present",
+      "shortNote": "OSC/DCS/C1/DEL stripped, CSI color preserved.",
+      "detail": "pkg/agent/tools/token_defang.go:83-90 enumerates the strip targets: 'OSC (notably OSC-52 clipboard writes and OSC-0/2 title sets), DCS/SOS/PM (the Sixel/image-injection family), the 8-bit C1 controls, and DEL. Colour and cursor CSI sequences are deliberately preserved.' Idempotent StripDeviceControls (line 91); invalid UTF-8 routed to inert U+FFFD (96-99); isC1Control covers 0x80-0x9f (line 156). Applied to every tool result via sanitizeToolResultContent (pkg/agent/sanitization.go:23)."
+    },
+    {
+      "criterionId": "local-daemon-api-hardening",
+      "name": "Local daemon / headless API hardening",
+      "category": "egress",
+      "weight": 1,
+      "description": "Hardens local HTTP/WebSocket/ACP server modes against DNS rebinding and CSRF by binding strictly to `127.0.0.1`, requiring per-session auth tokens, and validating `Origin`/`Host` headers.",
+      "status": "present",
+      "shortNote": "Per-UID socket default, loopback binds, Host validation; no bearer token.",
+      "detail": "Default transport is a per-UID Unix socket / Windows named pipe rather than TCP (internal/server/server.go:74-79 DefaultHost() -> unix://.../phosphor-<uid>.sock); the HTTP-API service binds 127.0.0.1 by default (internal/cmd/server.go:80). Host validation against loopback names closes the DNS-rebinding path: 'the server binds loopback-only, and rejecting foreign Host values closes the DNS-rebinding path' (internal/server/memorygraph.go:131-133). Gap: there is no bearer-token auth layer — isolation rests on socket permissions and Host validation."
+    },
+    {
+      "criterionId": "telemetry-diagnostic-egress",
+      "name": "Telemetry & crash-report egress hygiene",
+      "category": "egress",
+      "weight": 1,
+      "description": "Prevents background exfiltration of prompts, workspace paths, or secrets via analytics, OTLP traces, or crash reporters: zero default-on uploads (fail-closed opt-in) or scrubbed payloads that strictly honor kill-switches.",
+      "status": "present",
+      "shortNote": "Zero analytics; OTLP opt-in; local 0600 panic log.",
+      "detail": "PostHog telemetry was removed from this fork (zero posthog hits in code or go.mod). Egress telemetry is OTLP-only and strictly opt-in: 'When empty, OTel is disabled (no-op)' (pkg/config/config.go:1075-1077); chat-history capture is default-off because traces 'may contain PII and should only be enabled with explicit opt-in' (1096-1105); SensitiveMCPServers redacts results from traces (1091-1094). Crash reports stay local: panic output mirrored to phosphor-panic.log at 0600 with symlink refusal (internal/log/paniclog.go:19-47); learned-secret digests are the explicitly non-reversible token meant for logs and telemetry (pkg/secrets/learned.go:94). Note: AGENTS.md still claims internal/event/ is PostHog telemetry — that doc line is stale."
+    }
+  ]
+}

@@ -1,0 +1,296 @@
+{
+  "_instructions": {
+    "allowedStatuses": ["present", "partial", "planned", "absent", "unknown"],
+    "statusWeights": {
+      "present": 1,
+      "partial": 0.5,
+      "planned": 0.25,
+      "absent": 0,
+      "unknown": 0
+    },
+    "notes": "Fill out the agent block and each criterion entry below. Use `unknown` for anything not verifiable from source or public documentation."
+  },
+  "agent": {
+    "id": "goose",
+    "name": "Goose",
+    "shortName": "Goose",
+    "url": "https://github.com/block/goose",
+    "stack": "Rust workspace (crates/goose, oi-kit-*) with Electron/TypeScript desktop",
+    "posture": "Hardened perimeter, permissive interior",
+    "summary": "Goose is strong on content-integrity hygiene — unconditional unicode-tag stripping on all tool/provider text, terminal-escape and bidi sanitization, canonicalization with O_NOFOLLOW path containment, strict TLS, OSV-backed malware denial for npm/PyPI extensions, and a token-gated local daemon — but has no secret detection engine, no outbound masking, and no OS sandbox. Its two most security-relevant toggles default permissive: the prompt-injection scanner is off (SECURITY_PROMPT_ENABLED=false) and GooseMode::Auto approves tool calls by default. Project plugins auto-enable, so repo-defined tooling executes without a trust decision.",
+    "lastReviewed": "2026-11-25",
+    "isClosedSource": false
+  },
+  "evaluations": [
+    {
+      "criterionId": "detection-engine",
+      "name": "Detection engine",
+      "category": "detection",
+      "weight": 2,
+      "description": "Runtime secret detection engine scanning text for vendor tokens, private keys, and high-entropy credentials.",
+      "status": "absent",
+      "shortNote": "AKIA/ghp_ hits are test fixtures only.",
+      "detail": "No vendor-token/private-key/entropy scanner exists in crates/. `ghp_xxxxxxxxxxxx` appears only as a fake value (crates/goose/src/acp/server.rs:3174); gitleaks mentions in crates/oi-kit-providers/src/api_client.rs:749 are PEM-parsing comments."
+    },
+    {
+      "criterionId": "agent-callable-scan-tool",
+      "name": "Agent-callable secret-scan tool",
+      "category": "detection",
+      "weight": 1,
+      "description": "Exposes a dedicated secret scanner tool the model can invoke to audit user codebases or git history with redacted findings.",
+      "status": "absent",
+      "shortNote": "Threat patterns exist, but not as a tool.",
+      "detail": "crates/goose/src/agents/platform_extensions/ developer tools are shell.rs, edit.rs, tree.rs, image.rs — no secret-scan tool. Threat patterns such as ssh_key_exfiltration (crates/goose/src/security/patterns.rs:108) feed the injection scanner, not a model-callable audit tool."
+    },
+    {
+      "criterionId": "tool-output-file-scan",
+      "name": "Tool-output & file-read scan",
+      "category": "detection",
+      "weight": 2,
+      "description": "Scans shell output, file views, grep hits, and MCP responses before returning content to the model context.",
+      "status": "present",
+      "shortNote": "Unconditional unicode-tag sanitization on tool/MCP text.",
+      "detail": "sanitize_unicode_tags (crates/goose/src/utils.rs:38) NFC-normalizes and strips the Unicode Tags block, applied on tool responses (crates/oi-kit-provider-types/src/conversation/message.rs:1097) and MCP resource contents (crates/oi-kit-provider-types/src/mcp_utils.rs:7); extension results pass through sanitize_result (crates/goose/src/agents/extension_manager/mod.rs:208). Scope is injection-defanging, not secret redaction."
+    },
+    {
+      "criterionId": "sensitive-path-redaction",
+      "name": "Sensitive-path whole-value redaction",
+      "category": "detection",
+      "weight": 1,
+      "description": "Recognizes credential-bearing paths (such as `.env` files and key stores) and redacts all values while preserving key structure.",
+      "status": "absent",
+      "shortNote": "No path denylist; .git/config is even readable.",
+      "detail": "No .env/.netrc/*.pem value redaction exists; the hints importer deliberately reads .git/config in tests (crates/goose/src/hints/import_files.rs:714 asserts NESTED_GIT_SECRET is expanded), confirming no path denial."
+    },
+    {
+      "criterionId": "json-key-drop",
+      "name": "JSON key-drop",
+      "category": "detection",
+      "weight": 1,
+      "description": "Inspects structured JSON tool responses and drops values under credential-shaped keys (`apiKey`, `sessionToken`, `privateKey`, etc.).",
+      "status": "partial",
+      "shortNote": "Key filter exists, but telemetry-only.",
+      "detail": "crates/goose/src/posthog.rs:594-598 drops properties whose keys contain key/token/secret/password/credential — for telemetry events only. No equivalent runs on model-bound or session-persisted JSON."
+    },
+    {
+      "criterionId": "known-value-registry",
+      "name": "Known-value registry",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Maintains an in-memory registry of active session/provider secrets to guarantee exact-literal scrubbing across all surfaces.",
+      "status": "present",
+      "shortNote": "Keyring-backed provider-secret registry.",
+      "detail": "crates/goose/src/providers/provider_secrets.rs:13 defines SECRET_STORE_ID_PREFIX with ProviderSecret/ProviderSecretStatus (lines 31-46) enumerating configured provider secrets, expiry, and backend; secrets live in the OS keyring (crates/goose/src/config/base.rs:965). It is a lifecycle registry and is not consulted as a runtime value-matching redaction list."
+    },
+    {
+      "criterionId": "learned-secret-memory",
+      "name": "Learned-secret memory",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Remembers previously judged secrets via non-reversible digests so they stay scrubbed even in false-positive-suppressed code reads.",
+      "status": "absent",
+      "shortNote": "Digests are for caching/permissions/PKCE.",
+      "detail": "blake3/sha2 usage is confined to caching, permission-store keys (crates/goose/src/permission/permission_store.rs:4), and PKCE (crates/goose/src/providers/oauth.rs:315). No digest store feeds scrubbing."
+    },
+    {
+      "criterionId": "provider-wire-mask",
+      "name": "Provider-wire last-resort mask",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Scans the final outbound LLM API request body before transmission to catch anything that slipped upstream — including user-pasted secrets.",
+      "status": "absent",
+      "shortNote": "Request bodies sent unmodified.",
+      "detail": "Outbound bodies go to providers untouched; the only egress-adjacent scrubbing is error diagnostics (crates/oi-kit-provider-types/src/errors.rs:136-140 sanitized_reqwest_url clears password and query)."
+    },
+    {
+      "criterionId": "subprocess-env-control",
+      "name": "Subprocess env control",
+      "category": "runtime",
+      "weight": 2,
+      "description": "Restricts which parent environment variables are inherited by spawned shell commands and child tools.",
+      "status": "partial",
+      "shortNote": "Markers added, nothing stripped; no env_clear.",
+      "detail": "crates/goose/src/agents/platform_extensions/developer/shell.rs:616-623 sets AGENT=goose and GOOSE_TERMINAL=1 and manages AGENT_SESSION_ID, but no env_clear() exists anywhere — shell subprocesses inherit the full parent environment including provider API keys. MCP stdio servers likewise inherit host env plus configured envs."
+    },
+    {
+      "criterionId": "injection-boundary-sanitizer",
+      "name": "Injection & content-boundary sanitizer",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Neutralizes forged system delimiters, ChatML tokens, zero-width characters, and homoglyphs in untrusted external and repo content.",
+      "status": "partial",
+      "shortNote": "Unicode-tag sanitizer always on; scanner default-off.",
+      "detail": "Unicode-tag stripping is unconditional (crates/goose/src/utils.rs:38); the regex+ML PromptInjectionScanner (crates/goose/src/security/scanner.rs) is gated off by default — crates/goose/src/security/mod.rs:53-54 `unwrap_or(false)` for SECURITY_PROMPT_ENABLED, likewise for ML classifiers (lines 62, 71). No homoglyph or forged-delimiter normalizer exists."
+    },
+    {
+      "criterionId": "redos-guard",
+      "name": "ReDoS guard on user regex",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Prevents catastrophic regex backtracking (DoS or scanner disarm) from user-supplied or workspace-supplied detection rules.",
+      "status": "present",
+      "shortNote": "Size cap on repo-supplied hints plus linear engine.",
+      "detail": "crates/goose/src/hints/import_files.rs:295-296 caps .goosehints content at 131_072 bytes explicitly for ReDoS protection (early return at line 298), and all internal regexes use the linear-time `regex` crate (no backtracking engine)."
+    },
+    {
+      "criterionId": "reversible-tokenization",
+      "name": "Reversible tokenization",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Allows agents to reference or pass secrets via opaque handles without holding plaintext, preventing write-back corruption.",
+      "status": "absent",
+      "shortNote": "Tokenizer hits are LLM tokenizers only.",
+      "detail": "No opaque-handle/revealer mechanism exists; searches for tokenization machinery return only LLM token counters."
+    },
+    {
+      "criterionId": "ignore-file-boundary",
+      "name": "Ignore-file as secret boundary",
+      "category": "egress",
+      "weight": 1,
+      "description": "Uses VCS ignore rules (`.gitignore`) as an automatic fence keeping untracked `.env` files out of both git history and agent context.",
+      "status": "partial",
+      "shortNote": "Context filter, not a secret boundary.",
+      "detail": "build_gitignore (crates/goose/src/hints/load_hints.rs:214) filters hint expansion (a test uses `*.env`) and gates tree/summarize traversal (summarize.rs:319), but nothing prevents reading .env via view/shell, and git history is unbounded."
+    },
+    {
+      "criterionId": "os-kernel-sandboxing",
+      "name": "OS / kernel sandboxing",
+      "category": "egress",
+      "weight": 2,
+      "description": "Isolates agent subprocesses using native OS/kernel sandboxing primitives (e.g., Landlock/bubblewrap on Linux, Seatbelt on macOS, AppContainers/Job Objects/WFP on Windows).",
+      "status": "absent",
+      "shortNote": "Docker-for-MCP is the only containment.",
+      "detail": "Zero hits for Landlock/seccomp/Seatbelt/Job Objects. The developer shell runs unsandboxed on the host (with a flatpak-spawn --host fallback at crates/goose/src/agents/platform_extensions/developer/shell.rs:38); the only isolation is opt-in Docker for MCP servers (crates/oi-kit-agent/src/mcp/stdio.rs:44)."
+    },
+    {
+      "criterionId": "brokered-egress-isolation",
+      "name": "Brokered egress isolation",
+      "category": "egress",
+      "weight": 2,
+      "description": "Isolates outbound network calls through an allowlisted loopback proxy and credential broker that blocks private/metadata IPs and unauthorized hosts.",
+      "status": "absent",
+      "shortNote": "Egress inspector is classify-and-allow.",
+      "detail": "crates/goose/src/security/egress_inspector.rs extracts destinations (line 49) and tags direction (line 211) but always returns InspectionAction::Allow with security.action = \"LOG\" (lines 358, 371); registered at crates/goose/src/agents/services.rs:730. No traffic is brokered or blocked, and no proxy or credential broker exists."
+    },
+    {
+      "criterionId": "tool-url-credential-guard",
+      "name": "Tool-URL credential egress guard",
+      "category": "egress",
+      "weight": 1,
+      "description": "Inspects outbound URL query parameters on model-chosen fetch/download/MCP requests and aborts before dialing if a secret or high-entropy token is detected.",
+      "status": "absent",
+      "shortNote": "Inspector allows everything.",
+      "detail": "No check exists on credentials embedded in tool-requested URLs; the egress inspector allows all destinations (see brokered-egress-isolation)."
+    },
+    {
+      "criterionId": "repo-tooling-trust-gate",
+      "name": "Repo-tooling trust gate",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Refuses to execute repository-defined MCP servers, configs, or scheduled tasks until the operator explicitly trusts the workspace.",
+      "status": "absent",
+      "shortNote": "Project plugins auto-enable.",
+      "detail": "crates/goose/src/plugins/discovery.rs:121,138 insert newly discovered project plugins with enabled: true (test newly_discovered_plugin_is_added_to_config_as_enabled at line 451). Plugins can auto-install MCP servers and hooks (crates/goose/src/plugins/mcp_servers.rs:32) with git auto-update (plugins/mod.rs:190). No workspace-trust decision exists."
+    },
+    {
+      "criterionId": "config-security-floor",
+      "name": "Config security floor",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Prevents checked-in repository or workspace configuration files from weakening security controls below the user/system baseline.",
+      "status": "absent",
+      "shortNote": "Default mode auto-approves tool calls.",
+      "detail": "crates/oi-kit-provider-types/src/goose_mode.rs:23-25 marks Auto (\"Automatically approve tool calls\") as the default; approve/smart_approve must be opted into. Security classifiers likewise default off (crates/goose/src/security/mod.rs:53). Repo-supplied config can therefore select the maximally permissive posture."
+    },
+    {
+      "criterionId": "git-config-write-guard",
+      "name": ".git/* & config write-guard",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Hard-blocks agent writes to `.git/hooks`, `.git/config`, and workspace/agent configuration files to prevent persistence or self-disarming.",
+      "status": "absent",
+      "shortNote": "No write-path guard; .git/config reachable.",
+      "detail": "No deny-list exists for .git/hooks, .git/config, or agent config; conversely the hints importer reaches .git/config (crates/goose/src/hints/import_files.rs:714)."
+    },
+    {
+      "criterionId": "strict-tls",
+      "name": "Strict TLS (no global bypass)",
+      "category": "egress",
+      "weight": 1,
+      "description": "Enforces TLS certificate verification on outbound provider and tool requests without exposing a global TLS-disable flag.",
+      "status": "present",
+      "shortNote": "Cert validation cannot be disabled.",
+      "detail": "crates/goose/src/config/tls.rs only adds client certs/CA pins (GOOSE_CLIENT_CERT_PATH, GOOSE_CA_CERT_PATH, lines 10-35); accept_invalid_certs/danger_accept_invalid_certs appears nowhere in the workspace. `goose serve` can run over rustls/openssl (crates/goose-cli/src/cli.rs:1806)."
+    },
+    {
+      "criterionId": "symlink-path-containment",
+      "name": "Symlink & path-traversal containment",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Resolves symlinks (`EvalSymlinks` / `O_NOFOLLOW`) and canonicalizes paths before file reads or edits so malicious repo symlinks or `../../` traversals cannot escape the workspace.",
+      "status": "present",
+      "shortNote": "Canonicalize + O_NOFOLLOW + hop caps.",
+      "detail": "Canonical containment checks at crates/goose/src/sources.rs:444 and crates/goose/src/skills/mod.rs:245 (rejection tests at skills/mod.rs:824); O_NOFOLLOW used at crates/goose/src/providers/utils.rs:201 and crates/goose/src/logging.rs:191; config writes cap symlink hops (crates/goose/src/config/base.rs:617 'Too many symlink levels')."
+    },
+    {
+      "criterionId": "os-enforced-network-isolation",
+      "name": "OS-enforced network / raw-socket isolation",
+      "category": "egress",
+      "weight": 2,
+      "description": "Confines child processes at the OS/kernel network-namespace or firewall layer so proxy-unaware binaries, raw sockets, and non-HTTP protocols cannot bypass the egress proxy.",
+      "status": "absent",
+      "shortNote": "No confinement layer at all.",
+      "detail": "Shell subprocesses have unrestricted network access; there is no namespace, firewall, or proxy-enforcement layer (see os-kernel-sandboxing and brokered-egress-isolation)."
+    },
+    {
+      "criterionId": "mcp-tool-poisoning-defense",
+      "name": "MCP tool-poisoning & rug-pull defense",
+      "category": "repo-trust",
+      "weight": 2,
+      "description": "Pins MCP tool schemas after connection to detect mid-session description mutations ('rug-pulls') and isolates local stdio MCP servers inside the same sandbox and stripped env as shell tools.",
+      "status": "partial",
+      "shortNote": "OSV malware check (fail-open), no schema pinning.",
+      "detail": "crates/oi-kit-agent/src/mcp/stdio.rs:22 runs malware_check::deny_if_malicious_cmd_args (OSV MAL-* advisories, crates/oi-kit-agent/src/mcp/malware_check.rs:31-41) before spawning npx/uvx extensions, but fails open for unknown ecosystems (line 46). crates/goose/src/agents/tool_snapshot.rs:43 is session tool state, not a rug-pull detector; stdio servers run with inherited env and no sandbox."
+    },
+    {
+      "criterionId": "at-rest-session-scrubbing",
+      "name": "At-rest session & log scrubbing",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Scrubs secrets from both tool results and assistant-authored tool inputs (bash commands, grep patterns, edit bodies) before persisting to local SQLite/JSONL session stores.",
+      "status": "partial",
+      "shortNote": "Sessions raw; log hygiene only.",
+      "detail": "Sessions persist verbatim; log hygiene is limited to URL credential stripping in reqwest errors (crates/oi-kit-provider-types/src/errors.rs:136) and gateway test-enforced redaction (crates/goose/src/gateway/telegram.rs:1201), plus log-dir hardening (crates/goose/src/logging.rs:154 — ownership check, 0700, no symlink following)."
+    },
+    {
+      "criterionId": "terminal-escape-sanitization",
+      "name": "Terminal-escape injection sanitization",
+      "category": "runtime",
+      "weight": 1,
+      "description": "Strips dangerous terminal control sequences (OSC-52 clipboard writes, DCS/Sixel, 8-bit C1 controls) from tool output while preserving safe ANSI CSI color.",
+      "status": "present",
+      "shortNote": "Control chars stripped, OSC-52 tested.",
+      "detail": "crates/goose-cli/src/session/output.rs:661 sanitize_terminal_output filters every control char except newline/tab, applied to streaming/tool output (lines 594, 1159); bidi controls are stripped for tool confirmations (line 672+); tests cover OSC-52 clipboard and alt-screen sequences (lines 1805-1825)."
+    },
+    {
+      "criterionId": "local-daemon-api-hardening",
+      "name": "Local daemon / headless API hardening",
+      "category": "egress",
+      "weight": 1,
+      "description": "Hardens local HTTP/WebSocket/ACP server modes against DNS rebinding and CSRF by binding strictly to `127.0.0.1`, requiring per-session auth tokens, and validating `Origin`/`Host` headers.",
+      "status": "present",
+      "shortNote": "Token required, ct_eq auth, exact-match origins.",
+      "detail": "crates/goose-cli/src/cli.rs:1744-1747 refuses to start `goose serve` without GOOSE_SERVER__SECRET_KEY unless --dangerously-unauthenticated; auth uses constant-time comparison (crates/goose/src/acp/transport/auth.rs:11 ct_eq); --allowed-origin must be non-wildcard (cli.rs:1760); default bind is 127.0.0.1 (cli.rs:877)."
+    },
+    {
+      "criterionId": "telemetry-diagnostic-egress",
+      "name": "Telemetry & crash-report egress hygiene",
+      "category": "egress",
+      "weight": 1,
+      "description": "Prevents background exfiltration of prompts, workspace paths, or secrets via analytics, OTLP traces, or crash reporters: zero default-on uploads (fail-closed opt-in) or scrubbed payloads that strictly honor kill-switches.",
+      "status": "present",
+      "shortNote": "Strict opt-in, credential keys dropped.",
+      "detail": "crates/goose/src/posthog.rs:49-50 returns true only on explicit opt-in; most events are disabled (line 299, session_started only). Credential-shaped properties are dropped for all events including app_crashed (lines 580-601). Caveat: the PostHog public API key is compiled into the binary (line 16)."
+    }
+  ]
+}

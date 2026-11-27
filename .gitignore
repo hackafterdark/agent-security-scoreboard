@@ -1,0 +1,33 @@
+# dependencies
+node_modules/
+
+# local binaries / build artifacts
+*.exe
+*.dll
+*.so
+*.dylib
+*.o
+*.obj
+*.out
+*.bin
+phosphor.exe
+
+# agent tooling
+.phosphor/
+
+# private design notes (never committed)
+security-scorecard-notes.md
+
+# logs & temp files
+*.log
+*.tmp
+*.bak
+*.swp
+*~
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
