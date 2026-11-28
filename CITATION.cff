@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+message: "If you use the AI Agent Security Scoreboard data, please cite it as below."
+type: dataset
+title: "AI Agent Security Scoreboard"
+authors:
+  - name: "HackAfterDark"
+repository-code: "https://github.com/hackafterdark/agent-security-scoreboard"
+url: "https://www.hackafterdark.com/research/agent-security-scoreboard/"
+license: apache-2.0
+version: "2026-11-26"
+date-released: "2026-11-26"
+abstract: >-
+  Manual, source-audited security evaluations of AI coding agents across
+  27 security controls, covering secret detection, runtime hygiene, egress
+  and boundary isolation, and untrusted-repository defenses.
