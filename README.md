@@ -34,6 +34,9 @@ used. We only ask that you credit the source and link back:
 > Source: [AI Agent Security Scoreboard](https://github.com/hackafterdark/agent-security-scoreboard),
 > [hackafterdark.com](https://www.hackafterdark.com/research/agent-security-scoreboard/)
 
+A machine-readable citation record is available in [`CITATION.cff`](CITATION.cff)
+(the GitHub sidebar "Cite this repository" panel uses it automatically).
+
 ## License
 
 Copyright 2026 HackAfterDark. Licensed under the Apache License, Version 2.0.
